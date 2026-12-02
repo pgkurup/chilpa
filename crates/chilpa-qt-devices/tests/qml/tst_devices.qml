@@ -165,13 +165,13 @@ TestCase {
     function test_conversion_format_is_forwarded_to_the_sync_backend() {
         const format = child("deviceConversionFormat")
         verify(format.visible)
-        compare(format.currentIndex,0)
-        format.activated(1)
+        compare(format.value,"original")
+        format.picked("aac")
         compare(DeviceSync.lastAction,["conversion","aac"])
-        compare(format.currentIndex,1)
-        format.activated(2)
+        compare(format.value,"aac")
+        format.picked("mp3")
         compare(DeviceSync.lastAction,["conversion","mp3"])
-        compare(format.currentIndex,2)
+        compare(format.value,"mp3")
     }
     function test_copy_verification_defaults_off_and_resets_for_a_new_review() {
         DeviceSync.setStatus({phase:"review",plan:"first",copies:2,updates:0,removals:0})

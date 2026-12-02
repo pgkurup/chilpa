@@ -118,15 +118,15 @@ Item {
                 color: Theme.color.textSecondary
                 font.pointSize: Type.small
             }
-            Controls.ComboBox {
+            SelectField {
                 objectName: "deviceConversionFormat"
                 width: Math.max(0, Math.min(implicitWidth, parent.width - conversionLabel.implicitWidth - parent.spacing))
-                height: Metrics.button32
-                model: [I18n.tr("Keep original", I18n.rev), I18n.tr("AAC (.m4a)", I18n.rev), I18n.tr("MP3 (.mp3)", I18n.rev)]
-                currentIndex: screen.backend.conversionFormat === "aac" ? 1 : screen.backend.conversionFormat === "mp3" ? 2 : 0
+                options: [I18n.tr("Keep original", I18n.rev), I18n.tr("AAC (.m4a)", I18n.rev), I18n.tr("MP3 (.mp3)", I18n.rev)]
+                values: ["original", "aac", "mp3"]
+                value: screen.backend.conversionFormat
                 enabled: !screen.backend.busy && screen.status.error?.recovery !== true
                 Accessible.name: I18n.tr("Convert selected audio to", I18n.rev)
-                onActivated: index => screen.backend.selectConversionFormat(["original", "aac", "mp3"][index])
+                onPicked: value => screen.backend.selectConversionFormat(value)
             }
         }
         CircleCheck {

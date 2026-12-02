@@ -131,7 +131,7 @@ fn convert_one(
         .arg(&input.source)
         .args(["-map", "0:a:0", "-map_metadata", "0", "-vn", "-c:a"])
         .arg(format.encoder())
-        .args(["-b:a", "192k", "-metadata"])
+        .args(["-b:a", "256k", "-metadata"])
         .arg(format!("title={}", input.title))
         .arg("-metadata")
         .arg(format!("artist={}", input.artist))
