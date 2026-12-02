@@ -1,6 +1,32 @@
-use super::{Root, Service};
+use super::{Root, Service, UiError};
+use std::collections::HashSet;
 
 impl Service {
+    pub(super) fn connected_profiles(&self) -> HashSet<String> {
+        self.destinations
+            .iter()
+            .flat_map(|destination| destination.profiles.iter().cloned())
+            .collect()
+    }
+
+    pub(super) fn align_connected_profile(&mut self) -> Result<bool, UiError> {
+        let connected = self.connected_profiles();
+        if connected.len() != 1 || connected.contains(&self.status.profile) {
+            return Ok(false);
+        }
+        let Some(id) = connected.into_iter().next() else {
+            return Ok(false);
+        };
+        if !self.catalog.profiles.iter().any(|profile| profile.id == id) {
+            return Ok(false);
+        }
+        self.store.remember_profile(&id)?;
+        self.invalidate();
+        self.status.profile = id;
+        self.align_options();
+        Ok(true)
+    }
+
     pub(in crate::device_sync) fn selected_storage_matches(&self) -> bool {
         self.profile().is_some_and(|profile| self.destinations.iter().any(|destination|
             destination.id == self.status.destination && destination.writable && destination.profiles.contains(&profile.id)))
@@ -29,7 +55,7 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device_sync::{Profile, work::Destination};
+    use crate::device_sync::{Conversion, Profile, work::Destination};
     fn destination(id: &str, profile: &str) -> Destination {
         Destination { id:id.into(), name:String::new(), storage:String::new(), available:String::new(), capacity:String::new(), writable:true, profiles:if profile.is_empty() {vec![]} else {vec![profile.into()]} }
     }
@@ -40,12 +66,12 @@ mod tests {
         service.poll();
     }
     #[test]
-    fn mtp_reader_and_restart_keep_distinct_profiles_and_wait_for_the_matching_storage() {
+    fn a_unique_connected_device_selects_its_saved_profile_and_reopens_correctly() {
         let directory = tempfile::tempdir().unwrap();
         let store = crate::device_sync::Store { directory:directory.path().join("profiles") };
         let profiles: Vec<_> = [("a", "b", "Player"), ("c", "d", "Reader")].into_iter().map(|(id, target, name)| Profile {
             id:id.repeat(32), target_id:target.repeat(32), name:name.into(), root:Root::Mtp { folder:"Chilpa".into() },
-            picks:vec![], remove_unselected:true, revision:0,
+            picks:vec![], remove_unselected:true, conversion:if id == "a" { Conversion::Aac } else { Conversion::Mp3 }, revision:0,
         }).collect();
         store.update(|catalog| { catalog.profiles = profiles.clone(); Ok(()) }).unwrap();
         let mut service = Service::new(directory.path().join("absent-library"), store.directory.clone());
@@ -55,20 +81,22 @@ mod tests {
         service.destinations = vec![destination("usb-old/2", &profiles[0].id), reader.clone()];
         service.align_options();
         assert_eq!(service.status.destination, "usb-old/2");
+        assert_eq!(service.conversion(), Conversion::Aac);
         assert!(service.selected_storage_matches());
         service.select_profile(&profiles[1].id).unwrap();
         assert_eq!(service.status.destination, "volume:reader");
+        assert_eq!(service.conversion(), Conversion::Mp3);
         service.select_profile(&profiles[0].id).unwrap();
+        assert_eq!(service.conversion(), Conversion::Aac);
         let previous = service.status.clone();
         finish(&mut service, super::super::Outcome::Connections(vec![reader.clone()], None, previous));
-        assert_eq!(service.status.profile, profiles[0].id);
-        assert!(service.status.destination.is_empty(), "the reader cannot replace an absent MTP player");
-        assert!(!service.selected_storage_matches());
-        assert!(!service.storage_notice().is_empty());
-        service.select_destination("volume:reader").unwrap();
+        assert_eq!(service.status.profile, profiles[1].id);
+        assert_eq!(service.conversion(), Conversion::Mp3);
+        assert_eq!(service.status.destination, "volume:reader");
+        assert!(service.selected_storage_matches());
+        assert!(service.storage_notice().is_empty());
         let view: serde_json::Value = serde_json::from_str(&service.catalog_json("")).unwrap();
-        assert_eq!(view["can_review"], false, "a writable card belonging to another profile cannot be reviewed");
-        assert!(!view["storage_notice"].as_str().unwrap().is_empty());
+        assert_eq!(view["can_review"], true);
         drop(service);
         let mut reopened = Service::new(directory.path().join("absent-library"), store.directory.clone());
         reopened.load().unwrap();
@@ -79,10 +107,12 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(reopened.status.error.is_none());
-        assert_eq!(reopened.status.profile, profiles[0].id);
+        assert_eq!(reopened.status.profile, profiles[1].id);
         assert!(reopened.status.destination.is_empty());
         let previous = reopened.status.clone();
-        finish(&mut reopened, super::super::Outcome::Connections(vec![reader, destination("usb-new/7", &profiles[0].id)], None, previous));
+        finish(&mut reopened, super::super::Outcome::Connections(vec![destination("usb-new/7", &profiles[0].id)], None, previous));
+        assert_eq!(reopened.status.profile, profiles[0].id);
+        assert_eq!(reopened.conversion(), Conversion::Aac);
         assert_eq!(reopened.status.destination, "usb-new/7");
         assert!(reopened.selected_storage_matches());
         assert!(reopened.storage_notice().is_empty());
@@ -90,10 +120,49 @@ mod tests {
     }
 
     #[test]
+    fn multiple_connected_profiles_do_not_override_the_selected_profile() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::device_sync::Store {
+            directory: directory.path().join("profiles"),
+        };
+        let profiles: Vec<_> = [("a", "b", "Player"), ("c", "d", "Reader")]
+            .into_iter()
+            .map(|(id, target, name)| Profile {
+                id: id.repeat(32),
+                target_id: target.repeat(32),
+                name: name.into(),
+                root: Root::Mtp {
+                    folder: "Chilpa".into(),
+                },
+                picks: vec![],
+                remove_unselected: false,
+                conversion: Conversion::Original,
+                revision: 0,
+            })
+            .collect();
+        store
+            .update(|catalog| {
+                catalog.profiles = profiles.clone();
+                Ok(())
+            })
+            .unwrap();
+        let mut service = Service::new(directory.path().join("library"), store.directory.clone());
+        service.catalog.profiles = profiles.clone();
+        service.status.profile = profiles[1].id.clone();
+        service.destinations = vec![
+            destination("player", &profiles[0].id),
+            destination("reader", &profiles[1].id),
+        ];
+
+        assert!(!service.align_connected_profile().unwrap());
+        assert_eq!(service.status.profile, profiles[1].id);
+    }
+
+    #[test]
     fn unchanged_connections_preserve_a_manual_choice_preview_and_recovery_notice() {
         let directory = tempfile::tempdir().unwrap();
         let mut service = Service::new(directory.path().join("absent-library"), directory.path().join("profiles"));
-        service.catalog.profiles.push(Profile { id:"a".repeat(32), target_id:"b".repeat(32), name:"Card".into(), root:Root::Mtp { folder:"Chilpa".into() }, picks:vec![], remove_unselected:false, revision:0 });
+        service.catalog.profiles.push(Profile { id:"a".repeat(32), target_id:"b".repeat(32), name:"Card".into(), root:Root::Mtp { folder:"Chilpa".into() }, picks:vec![], remove_unselected:false, conversion:Conversion::Original, revision:0 });
         service.status.profile = "a".repeat(32);
         service.status.destination = "other/2".into();
         service.status.phase = "review".into();
@@ -144,7 +213,7 @@ mod tests {
     fn paired_card_follows_its_marker_across_ports_and_ignores_internal_storage() {
         let directory = tempfile::tempdir().unwrap();
         let mut service = Service::new(directory.path().join("absent-library"), directory.path().join("profiles"));
-        let profile = Profile { id:"a".repeat(32), target_id:"b".repeat(32), name:"Card".into(), root:Root::Mtp { folder:"Chilpa".into() }, picks:vec![], remove_unselected:false, revision:0 };
+        let profile = Profile { id:"a".repeat(32), target_id:"b".repeat(32), name:"Card".into(), root:Root::Mtp { folder:"Chilpa".into() }, picks:vec![], remove_unselected:false, conversion:Conversion::Original, revision:0 };
         service.catalog.profiles.push(profile.clone());
         service.status.profile = profile.id.clone();
         service.status.destination = "old-port/1".into();
@@ -166,7 +235,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut service = Service::new(directory.path().join("absent-library"), directory.path().join("profiles"));
         let profile = "a".repeat(32);
-        service.catalog.profiles.push(Profile { id:profile.clone(), target_id:"b".repeat(32), name:"Card".into(), root:Root::Mtp { folder:"Chilpa".into() }, picks:vec![crate::device_sync::Pick::Playlist { id:"playlist".into(), name:"Evening".into(), key:"local:list".into() }], remove_unselected:false, revision:0 });
+        service.catalog.profiles.push(Profile { id:profile.clone(), target_id:"b".repeat(32), name:"Card".into(), root:Root::Mtp { folder:"Chilpa".into() }, picks:vec![crate::device_sync::Pick::Playlist { id:"playlist".into(), name:"Evening".into(), key:"local:list".into() }], remove_unselected:false, conversion:Conversion::Original, revision:0 });
         service.status.profile = profile.clone();
         service.destinations = vec![destination("volume:card-reader", &profile)];
         service.align_destination();

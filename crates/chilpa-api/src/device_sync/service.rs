@@ -550,7 +550,27 @@ impl Service {
                 key,
             )
         })?;
-        if conversion != self.conversion {
+        let id = self.status.profile.clone();
+        let (profile, persisted_change) = self.store.update(|catalog| {
+            let profile = catalog
+                .profiles
+                .iter_mut()
+                .find(|profile| profile.id == id)
+                .ok_or_else(|| failure(chilpa_i18n::mark("Choose a saved device profile."), ""))?;
+            if profile.conversion == conversion {
+                return Ok((profile.clone(), false));
+            }
+            profile.conversion = conversion;
+            profile.revision = profile.revision.checked_add(1).ok_or_else(|| {
+                failure(
+                    chilpa_i18n::mark("The device profile revision is invalid."),
+                    "",
+                )
+            })?;
+            Ok((profile.clone(), true))
+        })?;
+        self.replace_profile(profile);
+        if conversion != self.conversion || persisted_change {
             self.conversion = conversion;
             self.invalidate();
             self.revision += 1;
@@ -624,6 +644,7 @@ impl Service {
         self.align_destination();
         if !self.status.profile.is_empty() { self.drafts.attach(&self.status.profile); }
         let picks = self.profile().map(|p| p.picks.clone()).unwrap_or_default();
+        self.conversion = self.profile().map(|p| p.conversion).unwrap_or_default();
         self.status.remove_unselected = self.profile().is_some_and(|p| p.remove_unselected);
         self.options = self.available_options.clone();
         let ids: HashSet<_> = picks.iter().map(Pick::id).collect();
@@ -741,11 +762,15 @@ impl Service {
                             .map(|d| d.id.clone())
                             .unwrap_or_default();
                     }
+                    let profile_error = self.align_connected_profile().err();
                     self.align_options();
                     self.status.phase = "idle".into();
-                    self.status.error = error;
+                    if let Some(error) = error.or(profile_error) {
+                        self.status.error = Some(error);
+                    }
                 }
                 Ok(Outcome::Connections(destinations, error, previous)) => {
+                    let profiles_before = self.connected_profiles();
                     let before = self.status.destination.clone();
                     catalog_changed = self.destinations.len() != destinations.len()
                         || self.destinations.iter().any(|row| !destinations.contains(row));
@@ -756,7 +781,20 @@ impl Service {
                         self.align_destination();
                         if self.status.destination != before { self.invalidate(); }
                     }
-                    if error.is_some() { self.status.error = error; }
+                    let profile_error = if catalog_changed && profiles_before != self.connected_profiles() {
+                        match self.align_connected_profile() {
+                            Ok(changed) => {
+                                catalog_changed |= changed;
+                                None
+                            }
+                            Err(error) => Some(error),
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(error) = error.or(profile_error) {
+                        self.status.error = Some(error);
+                    }
                 }
                 Ok(Outcome::Reopened(options, labels, destinations, error, previous)) => {
                     self.view_loaded = true;
@@ -766,9 +804,12 @@ impl Service {
                     self.status = previous;
                     self.status.busy = false;
                     let before = self.status.destination.clone();
+                    let profile_error = self.align_connected_profile().err();
                     self.align_options();
                     if self.status.destination != before { self.invalidate(); }
-                    if error.is_some() { self.status.error = error; }
+                    if let Some(error) = error.or(profile_error) {
+                        self.status.error = Some(error);
+                    }
                 }
                 Ok(Outcome::Added(profile)) => {
                     self.drafts.attach(&profile.id);
@@ -963,6 +1004,68 @@ mod tests {
     fn a_library_that_cannot_be_read_counts_as_inside() {
         let dir = tempfile::tempdir().unwrap();
         assert!(inside_library(&dir.path().join("missing.db"), &dir.path().join("device")));
+    }
+
+    #[test]
+    fn conversion_preferences_are_persisted_and_restored_per_profile() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store {
+            directory: directory.path().join("profiles"),
+        };
+        let profiles = vec![
+            Profile {
+                id: "a".repeat(32),
+                target_id: "1".repeat(32),
+                name: "Player".into(),
+                root: Root::Mtp {
+                    folder: "Chilpa".into(),
+                },
+                picks: vec![],
+                remove_unselected: false,
+                conversion: Conversion::Original,
+                revision: 0,
+            },
+            Profile {
+                id: "b".repeat(32),
+                target_id: "2".repeat(32),
+                name: "Reader".into(),
+                root: Root::Mtp {
+                    folder: "Chilpa".into(),
+                },
+                picks: vec![],
+                remove_unselected: false,
+                conversion: Conversion::Mp3,
+                revision: 0,
+            },
+        ];
+        store
+            .update(|catalog| {
+                catalog.profiles = profiles.clone();
+                Ok(())
+            })
+            .unwrap();
+        let mut service = Service::new(directory.path().join("library"), store.directory.clone());
+        service.catalog.profiles = profiles.clone();
+        service.status.profile = profiles[0].id.clone();
+        service.align_options();
+        assert_eq!(service.conversion(), Conversion::Original);
+
+        service.set_conversion("aac").unwrap();
+        assert_eq!(service.conversion(), Conversion::Aac);
+        let saved = store.read().unwrap();
+        assert_eq!(saved.profiles[0].conversion, Conversion::Aac);
+        assert_eq!(saved.profiles[1].conversion, Conversion::Mp3);
+
+        service.select_profile(&profiles[1].id).unwrap();
+        assert_eq!(service.conversion(), Conversion::Mp3);
+        service.select_profile(&profiles[0].id).unwrap();
+        assert_eq!(service.conversion(), Conversion::Aac);
+
+        let mut reopened = Service::new(directory.path().join("library"), store.directory.clone());
+        reopened.catalog = store.read().unwrap();
+        reopened.status.profile = profiles[0].id.clone();
+        reopened.align_options();
+        assert_eq!(reopened.conversion(), Conversion::Aac);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use super::{failure, UiError};
 use chilpa_sync::{Cancellation, Input};
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
@@ -9,7 +10,8 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Conversion {
     #[default]
     Original,

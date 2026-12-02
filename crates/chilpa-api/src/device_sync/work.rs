@@ -142,6 +142,7 @@ pub(crate) fn add(
         root,
         picks: Vec::new(),
         remove_unselected: false,
+        conversion: Conversion::Original,
         revision: 0,
     };
     store.update(|catalog| {

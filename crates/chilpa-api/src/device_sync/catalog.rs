@@ -58,6 +58,8 @@ pub struct Profile {
     pub root: Root,
     pub picks: Vec<Pick>,
     pub remove_unselected: bool,
+    #[serde(default)]
+    pub conversion: super::Conversion,
     pub revision: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,4 +318,31 @@ pub fn local_path(value: &str) -> Result<PathBuf, UiError> {
     };
     path.filter(|p| p.is_absolute())
         .ok_or_else(|| failure(chilpa_i18n::mark("Choose a local storage folder."), ""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_profiles_default_to_original_conversion() {
+        let value = serde_json::json!({
+            "version": 1,
+            "profiles": [{
+                "id": "a".repeat(32),
+                "target_id": "b".repeat(32),
+                "name": "Card",
+                "root": { "kind": "mtp", "folder": "Chilpa" },
+                "picks": [],
+                "remove_unselected": false,
+                "revision": 0
+            }]
+        });
+        let catalog: Catalog = serde_json::from_value(value).unwrap();
+        catalog.validate().unwrap();
+        assert_eq!(
+            catalog.profiles[0].conversion,
+            super::super::Conversion::Original
+        );
+    }
 }
