@@ -49,6 +49,9 @@ pub struct Input {
     pub album: String,
     pub title: String,
     pub track_number: u32,
+    /// I request a fresh source digest during metadata-only reviews.
+    #[serde(default)]
+    pub force_hash: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

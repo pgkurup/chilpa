@@ -104,7 +104,7 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
         let previous = by_key.get(input.id.as_str()).and_then(|records| records.iter().copied().find(|(_, record)|
             (record.source_stamp.as_ref() == Some(&stamp) || (record.source_stamp.is_none() && legacy.is_some() && record.fingerprint == legacy))
             && record.title == input.title && record.artist == input.artist && record.album == input.album));
-        let digest = if metadata_review { previous.and_then(|(_, record)| record.fingerprint.clone()) }
+        let digest = if metadata_review && !input.force_hash { previous.and_then(|(_, record)| record.fingerprint.clone()) }
             else { Some(source_cache.fingerprint(&source, cancel, false)?) };
         stamp.check(&source)?;
         let checked = Source::CheckedFile { path:source, stamp:stamp.clone() };

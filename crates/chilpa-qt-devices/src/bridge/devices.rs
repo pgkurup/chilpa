@@ -14,6 +14,7 @@ pub mod qobject {
         #[qproperty(QString, catalog)]
         #[qproperty(QString, page_rows)]
         #[qproperty(QString, browser)]
+        #[qproperty(QString, conversion_format)]
         #[qproperty(bool, busy)]
         #[qproperty(bool, has_connected)]
         #[qproperty(i32, page)]
@@ -53,6 +54,8 @@ pub mod qobject {
         #[qinvokable]
         fn preview(self: Pin<&mut DeviceSync>, recover: bool);
         #[qinvokable]
+        fn select_conversion_format(self: Pin<&mut DeviceSync>, format: &QString);
+        #[qinvokable]
         fn apply(self: Pin<&mut DeviceSync>, token: &QString, approve_removals: bool, verify_copies: bool);
         #[qinvokable]
         fn cancel(self: Pin<&mut DeviceSync>);
@@ -91,6 +94,7 @@ pub struct DeviceSyncRust {
     catalog: QString,
     page_rows: QString,
     browser: QString,
+    conversion_format: QString,
     busy: bool,
     has_connected: bool,
     page: i32,
@@ -118,6 +122,7 @@ impl qobject::DeviceSync {
             let catalog = QString::from(&self.rust().service.catalog_page_json(&self.rust().filter, &self.rust().selection_kind, self.rust().selection_page));
             let rows = QString::from(&self.rust().service.changes_json(*self.page() as usize));
             let browser = QString::from(&self.rust().service.browser_json());
+            let conversion_format = QString::from(self.rust().service.conversion().key());
             let connected = self
                 .rust()
                 .service
@@ -133,6 +138,9 @@ impl qobject::DeviceSync {
             }
             if self.browser() != &browser {
                 self.as_mut().set_browser(browser);
+            }
+            if self.conversion_format() != &conversion_format {
+                self.as_mut().set_conversion_format(conversion_format);
             }
             if *self.has_connected() != connected {
                 self.as_mut().set_has_connected(connected);
@@ -273,6 +281,9 @@ impl qobject::DeviceSync {
     pub fn preview(mut self: Pin<&mut Self>, recover: bool) {
         self.as_mut().set_page(0);
         self.run(|s| s.preview(recover));
+    }
+    pub fn select_conversion_format(self: Pin<&mut Self>, format: &QString) {
+        self.run(|s| s.set_conversion(&format.to_string()));
     }
     pub fn apply(self: Pin<&mut Self>, token: &QString, approve_removals: bool, verify_copies: bool) {
         self.run(|s| s.apply_with_verification(&token.to_string(), approve_removals, verify_copies));

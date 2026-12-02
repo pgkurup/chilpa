@@ -93,6 +93,7 @@ impl Service {
             "selection_files" => i18n::mark("Checking local files"),
             "connecting" => i18n::mark("Opening device connection"),
             "profile" => i18n::mark("Checking storage identity"),
+            "transcoding" => i18n::mark("Converting selected audio"),
             "sources" => i18n::mark("Reading file sizes"),
             "playlists" => i18n::mark("Preparing playlists"),
             "destination" => i18n::mark("Checking destination files"),

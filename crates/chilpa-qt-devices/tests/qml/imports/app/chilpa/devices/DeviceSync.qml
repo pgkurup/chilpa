@@ -8,6 +8,7 @@ QtObject {
     property string catalog: JSON.stringify(data)
     property string pageRows: '[{"path":"Music/a.flac","action":"Copy","title":"A song","artist":"Artist","album":"Album","size":"24 MiB"}]'
     property var music: ({})
+    property string conversionFormat: "original"
     property string browser: JSON.stringify(music)
     readonly property bool busy: status.busy
     property int page: 0
@@ -35,6 +36,7 @@ QtObject {
     function selectionPage(page) { data = Object.assign({},data,{selection_page:page}); lastAction = ["selectionPage",page] }
     function browserView(view) { music = Object.assign({},music,{view:view,album:null,query:"",page:0}); lastAction = ["browserView",view] }
     function removals(enabled) { lastAction = ["removals",enabled] }
+    function selectConversionFormat(format) { conversionFormat = format; lastAction = ["conversion",format] }
     function preview(recover) { lastAction = ["preview",recover] }
     function apply(token,removals,verifyCopies) { lastAction = ["apply",token,removals,verifyCopies] }
     function cancel() { lastAction = ["cancel"] }

@@ -127,6 +127,7 @@ pub(super) fn resolve(
             album: episode.show.clone(),
             title: episode.title.clone(),
             track_number: 0,
+            force_hash: false,
         });
         if inputs.len() > chilpa_sync::MAX_ASSETS {
             return Err(failure(

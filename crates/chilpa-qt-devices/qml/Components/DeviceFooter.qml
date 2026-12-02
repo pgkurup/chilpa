@@ -7,6 +7,7 @@ Column {
     id: footer
     property var status: ({})
     property var document: ({})
+    property string conversionFormat: "original"
     readonly property string token: status.phase === "review" ? status.plan || "" : ""
     property bool progressExpanded: false
     readonly property bool reviewing: ["preparing", "downloading", "cancelling"].includes(status.phase) && !!status.review_stage
@@ -104,7 +105,18 @@ Column {
             onClicked: footer.syncAsked(footer.token, approval.checked, verification.checked)
         }
         PillButton { objectName: "deviceCancel"; visible: footer.status.busy === true; text: I18n.tr("Cancel", I18n.rev); enabled: footer.status.phase !== "cancelling"; onClicked: footer.cancelAsked() }
-        Text { width: Math.min(implicitWidth, parent.width); height: Math.max(Metrics.pillHeight, implicitHeight); wrapMode: Text.WordWrap; verticalAlignment: Text.AlignVCenter; visible: !footer.status.busy && footer.status.error?.recovery !== true; text: footer.status.review_note || I18n.tr("Original music files", I18n.rev); font.pointSize: Type.small; color: Theme.color.textSecondary }
+        Text {
+            width: Math.min(implicitWidth, parent.width)
+            height: Math.max(Metrics.pillHeight, implicitHeight)
+            wrapMode: Text.WordWrap
+            verticalAlignment: Text.AlignVCenter
+            visible: !footer.status.busy && footer.status.error?.recovery !== true
+            text: footer.conversionFormat !== "original"
+                ? I18n.tr("Converted copies; Library originals are unchanged.", I18n.rev) + (footer.status.review_note ? " · " + footer.status.review_note : "")
+                : footer.status.review_note || I18n.tr("Original music files", I18n.rev)
+            font.pointSize: Type.small
+            color: Theme.color.textSecondary
+        }
     }
     CircleCheck {
         id: verification

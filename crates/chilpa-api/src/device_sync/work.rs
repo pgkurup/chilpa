@@ -7,6 +7,7 @@ pub(crate) use playlist::read_playlist;
 use super::{
     catalog::{Pick, Profile, Root, Store},
     failure, selection, UiError,
+    Conversion,
 };
 use chilpa_sync::{transport::Transport, Action, Cancellation, Plan, State};
 use serde::Serialize;
@@ -41,7 +42,7 @@ pub(crate) struct Ready {
     pub profile: Profile,
     pub destination: String,
     pub tracks: usize,
-    pub _episode_files: Option<tempfile::TempDir>,
+    pub _temporary_files: Vec<tempfile::TempDir>,
 }
 
 /// The local folder a sync to this destination writes into, or `None` for a
@@ -203,6 +204,7 @@ pub(crate) fn prepare(
     profile: Profile,
     destination: String,
     recover: bool,
+    conversion: Conversion,
     cancel: &Cancellation,
     progress: &Arc<Mutex<Option<chilpa_sync::ReviewProgress>>>,
 ) -> Result<Ready, UiError> {
@@ -215,6 +217,9 @@ pub(crate) fn prepare(
     };
     let mut episode_files = if let Some((inputs, _)) = &mut selection {
         super::episodes::resolve(&profile.picks, inputs, cancel)?
+    } else { None };
+    let mut conversion_files = if let Some((inputs, _)) = &mut selection {
+        super::transcode::convert(inputs, conversion, cancel, &mut report)?
     } else { None };
     report(chilpa_sync::ReviewProgress { stage:"connecting", completed:0, total:0, current_path:String::new(), selected_bytes:0 });
     cancel.check().map_err(UiError::from)?;
@@ -239,7 +244,10 @@ pub(crate) fn prepare(
         Some(value) => value,
         None => selection::resolve_with_progress(library, &profile.picks, cancel, &mut report)?,
     };
-    if recover { episode_files = super::episodes::resolve(&profile.picks, &mut inputs, cancel)?; }
+    if recover {
+        episode_files = super::episodes::resolve(&profile.picks, &mut inputs, cancel)?;
+        conversion_files = super::transcode::convert(&mut inputs, conversion, cancel, &mut report)?;
+    }
     let plan = chilpa_sync::prepare_review_with_progress(
         &state,
         device.as_mut(),
@@ -250,12 +258,19 @@ pub(crate) fn prepare(
         &mut report,
     )
     .map_err(UiError::from)?;
+    let mut temporary_files = Vec::with_capacity(2);
+    if let Some(files) = episode_files {
+        temporary_files.push(files);
+    }
+    if let Some(files) = conversion_files {
+        temporary_files.push(files);
+    }
     Ok(Ready {
         plan,
         profile,
         destination,
         tracks: inputs.len(),
-        _episode_files: episode_files,
+        _temporary_files: temporary_files,
     })
 }
 pub(crate) fn apply(

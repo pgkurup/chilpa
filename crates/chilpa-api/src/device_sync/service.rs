@@ -4,6 +4,7 @@ use super::{
     catalog::{Catalog, Pick, Profile, Root, Store},
     failure,
     selection::{self, OptionRow},
+    Conversion,
     work::{self, ChangeRow, Destination, Ready},
     UiError,
 };
@@ -90,6 +91,7 @@ pub struct Service {
     browser_error: Option<UiError>,
     reading_playlist: bool,
     playlist_result: Arc<Mutex<Option<Browser>>>,
+    conversion: Conversion,
 }
 impl Default for Service {
     fn default() -> Self {
@@ -138,6 +140,7 @@ impl Service {
             browser_error: None,
             reading_playlist: false,
             playlist_result: Arc::new(Mutex::new(None)),
+            conversion: Conversion::Original,
         }
     }
     pub fn status(&self) -> &Status {
@@ -151,6 +154,9 @@ impl Service {
     }
     pub fn options(&self) -> &[OptionRow] {
         &self.options
+    }
+    pub fn conversion(&self) -> Conversion {
+        self.conversion
     }
     pub fn profiles(&self) -> &[Profile] {
         &self.catalog.profiles
@@ -521,6 +527,7 @@ impl Service {
         let destination = self.status.destination.clone();
         let picks = self.selected();
         let remove = self.status.remove_unselected;
+        let conversion = self.conversion;
         self.invalidate();
         let phase = if picks.iter().any(|pick| matches!(pick, Pick::Episode { .. })) { "downloading" } else { "preparing" };
         let result = self.review_result.clone();
@@ -528,12 +535,27 @@ impl Service {
         result.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
         self.launch(phase, move |store, library, cancel| {
             let profile = work::save_selection(&store, &profile.id, picks, remove)?;
-            let ready = work::prepare(&store, &library, profile, destination, recover, &cancel, &progress)?;
+            let ready = work::prepare(&store, &library, profile, destination, recover, conversion, &cancel, &progress)?;
             let profile = ready.profile.clone();
             let mut slot = result.lock().unwrap_or_else(|e| e.into_inner());
             if slot.0 { slot.1 = Some(ready); }
             Ok(Outcome::Prepared(profile))
         })
+    }
+    pub fn set_conversion(&mut self, key: &str) -> Result<(), UiError> {
+        self.idle()?;
+        let conversion = Conversion::from_key(key).ok_or_else(|| {
+            failure(
+                chilpa_i18n::mark("Choose a supported audio conversion format."),
+                key,
+            )
+        })?;
+        if conversion != self.conversion {
+            self.conversion = conversion;
+            self.invalidate();
+            self.revision += 1;
+        }
+        Ok(())
     }
     pub fn apply(&mut self, token: &str, approve_removals: bool) -> Result<(), UiError> {
         self.apply_with_verification(token, approve_removals, false)

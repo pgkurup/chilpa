@@ -16,7 +16,7 @@ impl Rig {
     fn input(&self, id: &str, bytes: &[u8]) -> Input {
         let source = self.source.path().join(format!("{id}.flac"));
         std::fs::write(&source, bytes).unwrap();
-        Input { id:id.into(), source, artist:"Artist: Name".into(), album:"Album?".into(), title:id.into(), track_number:1 }
+        Input { id:id.into(), source, artist:"Artist: Name".into(), album:"Album?".into(), title:id.into(), track_number:1, force_hash:false }
     }
     fn sync(&mut self, inputs: &[Input], playlists: &[Playlist], remove: bool) -> Plan {
         let cancel = Cancellation::default();
@@ -347,6 +347,29 @@ fn metadata_review_reads_no_device_media_and_reuses_unchanged_local_hashes() {
     eprintln!("Review fixture: tracks=12 media_bytes=12582912 full_device_bytes=12582912 review_device_bytes={} full_source_bytes={} review_source_bytes={} review_stats={} full_us={} review_us={}",
         meter.media_bytes, full.source_bytes_hashed(), review.source_bytes_hashed(), meter.stats,
         full_time.as_micros(), started.elapsed().as_micros());
+}
+
+#[test]
+fn metadata_review_hashes_staged_conversion_sources_to_keep_device_paths_stable() {
+    let mut rig = Rig::new();
+    let mut input = rig.input("converted", b"converted bytes");
+    input.force_hash = true;
+    let first = rig.sync(&[input.clone()], &[], false);
+    assert_eq!(copies(&first).len(), 1);
+
+    let mut repeated = input;
+    repeated.source = rig.source.path().join("new-temporary-output.flac");
+    std::fs::write(&repeated.source, b"converted bytes").unwrap();
+    let review = prepare_review(
+        &rig.state,
+        &mut rig.device,
+        &[repeated],
+        &[],
+        false,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    assert!(review.actions().is_empty());
 }
 
 #[test]

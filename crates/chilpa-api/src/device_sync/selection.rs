@@ -116,7 +116,7 @@ pub fn resolve_with_progress(path: &Path, picks: &[Pick], cancel: &Cancellation,
             if !Path::new(&path).is_file() {return Err(failure(chilpa_i18n::mark("A selected local file is unavailable. I kept the device unchanged."),&track.title));}
             keys.insert(track.id,track.key.clone());
             inputs.push(Input{id:track.key,source:PathBuf::from(path),artist:track.artist,
-                album:if track.disc>1 {format!("{} - Disc {}",track.album,track.disc)}else{track.album},title:track.title,track_number:track.number});
+                album:if track.disc>1 {format!("{} - Disc {}",track.album,track.disc)}else{track.album},title:track.title,track_number:track.number,force_hash:false});
         }
         let mut playlists=Vec::with_capacity(lists.len());
         for(id,name,ids) in lists {

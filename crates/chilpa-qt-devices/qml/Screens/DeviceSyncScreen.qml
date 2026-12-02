@@ -106,6 +106,29 @@ Item {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: Metrics.playerSpace + Metrics.gap20
         spacing: Metrics.gap8
+        Row {
+            width: parent.width
+            spacing: Metrics.gap8
+            visible: !screen.setup && !screen.recorded
+            Text {
+                id: conversionLabel
+                height: Metrics.button32
+                verticalAlignment: Text.AlignVCenter
+                text: I18n.tr("Convert audio to", I18n.rev)
+                color: Theme.color.textSecondary
+                font.pointSize: Type.small
+            }
+            Controls.ComboBox {
+                objectName: "deviceConversionFormat"
+                width: Math.max(0, Math.min(implicitWidth, parent.width - conversionLabel.implicitWidth - parent.spacing))
+                height: Metrics.button32
+                model: [I18n.tr("Keep original", I18n.rev), I18n.tr("AAC (.m4a)", I18n.rev), I18n.tr("MP3 (.mp3)", I18n.rev)]
+                currentIndex: screen.backend.conversionFormat === "aac" ? 1 : screen.backend.conversionFormat === "mp3" ? 2 : 0
+                enabled: !screen.backend.busy && screen.status.error?.recovery !== true
+                Accessible.name: I18n.tr("Convert selected audio to", I18n.rev)
+                onActivated: index => screen.backend.selectConversionFormat(["original", "aac", "mp3"][index])
+            }
+        }
         CircleCheck {
             id: pruning
             objectName: "deviceRemoveUnselected"
@@ -122,6 +145,7 @@ Item {
         DeviceFooter {
             width: parent.width
             status: screen.status; document: screen.document
+            conversionFormat: screen.backend.conversionFormat
             onPreviewAsked: screen.backend.preview(false)
             onRecoverAsked: screen.backend.preview(true)
             onSyncAsked: (token, removals, verifyCopies) => screen.backend.apply(token, removals, verifyCopies)
