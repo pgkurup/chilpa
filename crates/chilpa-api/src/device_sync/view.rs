@@ -78,6 +78,7 @@ impl Service {
             "browsing" => i18n::mark("Loading music…"),
             "downloading" => i18n::mark("Downloading episodes…"),
             "preparing" => i18n::mark("Reviewing changes…"),
+            "transferring" if status.review_stage == "transcoding" => i18n::mark("Converting audio…"),
             "transferring" if status.verifying => i18n::mark("Verifying copied files…"),
             "transferring" => i18n::mark("Syncing music…"),
             "cancelling" => i18n::mark("Cancelling…"),

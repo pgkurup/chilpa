@@ -631,11 +631,14 @@ impl Service {
         let ready = self.ready.take().unwrap();
         let total = ready.plan.actions().len();
         let progress = self.progress.clone();
+        let conversion_progress = self.review_progress.clone();
+        let converting = ready.plan.needs_conversion();
         self.launch("transferring", move |store, _, cancel| {
-            work::apply(&store, ready, approve_removals, verify_copies, &cancel, &progress)?;
+            work::apply(&store, ready, approve_removals, verify_copies, &cancel, &progress, &conversion_progress)?;
             Ok(Outcome::Applied)
         })?;
-        self.status.total = total;
+        if converting { self.status.review_stage = "transcoding".into(); }
+        else { self.status.total = total; }
         self.status.current = self.rows.first().map(|row| row.title.clone()).unwrap_or_default();
         Ok(())
     }
@@ -729,12 +732,13 @@ impl Service {
                 self.status.completed = p.completed;
                 self.status.total = p.total;
                 self.status.current = p.current_path;
-                self.status.selected_bytes = super::bytes(p.selected_bytes);
+                self.status.selected_bytes = if p.stage == "transcoding" { String::new() } else { super::bytes(p.selected_bytes) };
                 changed = true;
             }
         }
         if let Ok(mut slot) = self.progress.lock() {
             if let Some(p) = slot.take() {
+                self.status.review_stage.clear();
                 self.status.completed = p.completed_files;
                 self.status.total = p.total_files;
                 self.status.transferred = super::bytes(p.transferred_bytes);
@@ -956,7 +960,8 @@ impl Service {
                     self.status.removals = ready.plan.deletion_count();
                     self.status.unchanged = ready.plan.unchanged_files();
                     self.status.duplicate_tracks = ready.plan.duplicate_tracks();
-                    self.status.required = super::bytes(ready.plan.required_bytes());
+                    self.status.required = if ready.plan.needs_conversion() { String::new() }
+                        else { super::bytes(ready.plan.required_bytes()) };
                     self.status.tracks = ready.tracks;
                     self.status.metadata_review = ready.plan.is_metadata_review();
                     if self.view_loaded {

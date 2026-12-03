@@ -10,10 +10,10 @@ mod source;
 mod recorded;
 pub mod transport;
 
-pub use engine::{pair, recover, synchronize, synchronize_with_verification};
+pub use engine::{check_approved_plan, pair, recover, synchronize, synchronize_with_verification};
 pub use model::{AssetKind, Cancellation, Fingerprint, Input, Playlist, Progress, ReviewProgress, Target};
 pub use paths::{component, RelativePath};
-pub use plan::{prepare, prepare_review, prepare_review_with_progress, prepare_review_with_progress_and_absolute_paths, Action, ActionInfo, Plan};
+pub use plan::{prepare, prepare_conversion_review, prepare_review, prepare_review_with_progress, prepare_review_with_progress_and_absolute_paths, Action, ActionInfo, Plan};
 pub use engine::{inspect_target, parse_target_identity};
 pub use state::State;
 pub use recorded::RecordedFile;

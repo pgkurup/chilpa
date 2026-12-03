@@ -42,6 +42,8 @@ pub(crate) struct Ready {
     pub profile: Profile,
     pub destination: String,
     pub tracks: usize,
+    conversion: Conversion,
+    conversion_inputs: Vec<chilpa_sync::Input>,
     pub _temporary_files: Vec<tempfile::TempDir>,
 }
 
@@ -220,9 +222,6 @@ pub(crate) fn prepare(
     let mut episode_files = if let Some((inputs, _)) = &mut selection {
         super::episodes::resolve(&profile.picks, inputs, cancel)?
     } else { None };
-    let mut conversion_files = if let Some((inputs, _)) = &mut selection {
-        super::transcode::convert(inputs, conversion, cancel, &mut report)?
-    } else { None };
     report(chilpa_sync::ReviewProgress { stage:"connecting", completed:0, total:0, current_path:String::new(), selected_bytes:0 });
     cancel.check().map_err(UiError::from)?;
     let mut device = transport(&profile.root, &destination, false, cancel)?;
@@ -248,41 +247,38 @@ pub(crate) fn prepare(
     };
     if recover {
         episode_files = super::episodes::resolve(&profile.picks, &mut inputs, cancel)?;
-        conversion_files = super::transcode::convert(&mut inputs, conversion, cancel, &mut report)?;
     }
-    let plan = chilpa_sync::prepare_review_with_progress_and_absolute_paths(
-        &state,
-        device.as_mut(),
-        &inputs,
-        &playlists,
-        profile.remove_unselected,
-        profile.absolute_playlist_paths,
-        cancel,
-        &mut report,
-    )
-    .map_err(UiError::from)?;
-    let mut temporary_files = Vec::with_capacity(2);
-    if let Some(files) = episode_files {
-        temporary_files.push(files);
-    }
-    if let Some(files) = conversion_files {
-        temporary_files.push(files);
-    }
+    let plan = if conversion == Conversion::Original {
+        chilpa_sync::prepare_review_with_progress_and_absolute_paths(&state, device.as_mut(), &inputs,
+            &playlists, profile.remove_unselected, profile.absolute_playlist_paths, cancel, &mut report)
+    } else {
+        chilpa_sync::prepare_conversion_review(&state, device.as_mut(), &inputs, &playlists,
+            profile.remove_unselected, profile.absolute_playlist_paths, conversion.extension(), cancel, &mut report)
+    }.map_err(UiError::from)?;
+    let tracks = inputs.len();
+    let sources: std::collections::BTreeMap<_, _> = plan.conversion_sources().collect();
+    let conversion_inputs = inputs.into_iter().filter_map(|mut input| {
+        input.source = sources.get(input.id.as_str())?.to_path_buf();
+        Some(input)
+    }).collect();
     Ok(Ready {
         plan,
         profile,
         destination,
-        tracks: inputs.len(),
-        _temporary_files: temporary_files,
+        tracks,
+        conversion,
+        conversion_inputs,
+        _temporary_files: episode_files.into_iter().collect(),
     })
 }
 pub(crate) fn apply(
     store: &Store,
-    ready: Ready,
+    mut ready: Ready,
     approve_removals: bool,
     verify_copies: bool,
     cancel: &Cancellation,
     progress: &Arc<Mutex<Option<chilpa_sync::Progress>>>,
+    conversion_progress: &Arc<Mutex<Option<chilpa_sync::ReviewProgress>>>,
 ) -> Result<(), UiError> {
     let current = store
         .read()?
@@ -303,6 +299,16 @@ pub(crate) fn apply(
     }
     let mut device = transport(&current.root, &ready.destination, false, cancel)?;
     let mut state = checked_state(store, &current, device.as_mut(), cancel)?;
+    let _converted_files = if ready.plan.needs_conversion() {
+        chilpa_sync::check_approved_plan(&state, device.as_mut(), &ready.plan, ready.plan.id(), approve_removals, cancel)
+            .map_err(UiError::from)?;
+        let files = super::transcode::convert(&mut ready.conversion_inputs, ready.conversion, cancel, &mut |value| {
+            if let Ok(mut slot) = conversion_progress.lock() { *slot = Some(value); }
+        })?;
+        let outputs = ready.conversion_inputs.drain(..).map(|input| (input.id, input.source)).collect();
+        ready.plan.materialize_conversion(outputs, cancel).map_err(UiError::from)?;
+        files
+    } else { None };
     let result = chilpa_sync::synchronize_with_verification(
         &mut state,
         device.as_mut(),
@@ -353,7 +359,8 @@ pub(crate) fn rows(plan: &Plan) -> Vec<ChangeRow> {
                 title: info.title.clone(),
                 artist: info.artist.clone(),
                 album: info.album.clone(),
-                size: super::bytes(size),
+                size: if plan.needs_conversion() && info.kind == chilpa_sync::AssetKind::Media
+                    && matches!(action, Action::Copy { .. }) { String::new() } else { super::bytes(size) },
                 path: path.to_string(),
             }
         })

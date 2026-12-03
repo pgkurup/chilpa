@@ -110,10 +110,9 @@ pub fn synchronize(state: &mut State, transport: &mut dyn Transport, plan: &Plan
     synchronize_with_verification(state, transport, plan, approved_plan, approve_removals, false, cancel, progress)
 }
 
-/// I read copied bytes back only when requested; removing managed files never downloads audio.
-pub fn synchronize_with_verification(state: &mut State, transport: &mut dyn Transport, plan: &Plan,
-    approved_plan: &str, approve_removals: bool, verify_copies: bool, cancel: &Cancellation,
-    progress: &mut (dyn FnMut(Progress) + Send)) -> Result<()> {
+/// Check the approval, device and reviewed sources without writing any files.
+pub fn check_approved_plan(state: &State, transport: &mut dyn Transport, plan: &Plan,
+    approved_plan: &str, approve_removals: bool, cancel: &Cancellation) -> Result<()> {
     transport.set_cancellation(cancel);
     transport.end_review();
     if approved_plan != plan.id() || (plan.deletion_count() > 0 && !approve_removals) { return Err(conflict("this sync preview has not been approved")); }
@@ -125,6 +124,15 @@ pub fn synchronize_with_verification(state: &mut State, transport: &mut dyn Tran
     for source in plan.source_guards.iter().chain(plan.operations.iter().filter_map(|op| op.source.as_ref())) {
         cancel.check()?; source.check()?;
     }
+    Ok(())
+}
+
+/// I read copied bytes back only when requested; removing managed files never downloads audio.
+pub fn synchronize_with_verification(state: &mut State, transport: &mut dyn Transport, plan: &Plan,
+    approved_plan: &str, approve_removals: bool, verify_copies: bool, cancel: &Cancellation,
+    progress: &mut (dyn FnMut(Progress) + Send)) -> Result<()> {
+    if plan.needs_conversion() { return Err(invalid("the reviewed audio must be converted before syncing")); }
+    check_approved_plan(state, transport, plan, approved_plan, approve_removals, cancel)?;
     if plan.operations.is_empty() { return Ok(()); }
     let free = transport.available_bytes()?;
     if free < plan.required_bytes() { return Err(crate::Error::Space { required:plan.required_bytes(), available:free }); }

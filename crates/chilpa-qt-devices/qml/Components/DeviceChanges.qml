@@ -66,7 +66,15 @@ Rectangle {
                 width: Math.max(0, parent.width - x - DeviceLayout.sizeWidth)
                 spacing: Metrics.gap4
                 Text { width: parent.width; text: row.entry.title; textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.color.textPrimary; font.pointSize: Type.body; font.weight: Type.medium }
-                Text { width: parent.width; text: row.entry.playlist ? I18n.tr("Playlist", I18n.rev) : [row.entry.artist, row.entry.album].filter(Boolean).join(" · "); textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.color.textSecondary; font.pointSize: Type.small }
+                Text {
+                    width: parent.width
+                    text: row.entry.playlist ? I18n.tr("Playlist", I18n.rev)
+                        : [row.entry.artist, row.entry.album, row.entry.size === "" ? row.entry.path.split("/").pop() : ""].filter(Boolean).join(" · ")
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: Theme.color.textSecondary
+                    font.pointSize: Type.small
+                }
             }
             Text {
                 width: DeviceLayout.sizeWidth - Metrics.gap8

@@ -4,6 +4,7 @@ use crate::{component, conflict, invalid, model::{fingerprint, hash_text, Source
     transport::Transport, Cancellation, Input, Playlist, RelativePath, Result, State, Target,
     AssetKind, MAX_ASSETS, MAX_METADATA_BYTES, SPACE_RESERVE};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 pub struct ActionInfo { pub key: String, pub kind: AssetKind, pub title: String, pub artist: String, pub album: String }
@@ -31,6 +32,7 @@ pub struct Plan {
     duplicate_tracks: usize,
     source_bytes_hashed: u64,
     metadata_review: bool,
+    deferred_conversion: Option<&'static str>,
     pub(crate) source_guards: Vec<Source>,
 }
 impl Plan {
@@ -44,13 +46,57 @@ impl Plan {
     pub fn is_metadata_review(&self) -> bool { self.metadata_review }
     pub fn source_bytes_hashed(&self) -> u64 { self.source_bytes_hashed }
     pub fn deletion_count(&self) -> usize { self.operations.iter().filter(|op| op.desired.is_none()).count() }
+    pub fn needs_conversion(&self) -> bool { self.deferred_conversion.is_some() }
+
+    pub fn conversion_sources(&self) -> impl Iterator<Item = (&str, &Path)> + '_ {
+        self.operations.iter().filter_map(|operation| {
+            self.deferred_conversion?;
+            let record = operation.desired.as_ref().filter(|r| r.kind == AssetKind::Media)?;
+            let Source::CheckedFile { path, .. } = operation.source.as_ref()? else { return None };
+            Some((record.key.as_str(), path.as_path()))
+        })
+    }
+
+    /// Attach actual encoded files to the reviewed operations without changing any destination.
+    pub fn materialize_conversion(&mut self, mut outputs: BTreeMap<String, PathBuf>, cancel: &Cancellation) -> Result<()> {
+        let extension = self.deferred_conversion.ok_or_else(|| invalid("this sync plan has no deferred conversion"))?;
+        let mut required = SPACE_RESERVE;
+        for operation in &mut self.operations {
+            cancel.check()?;
+            let Some(record) = operation.desired.as_mut() else { continue };
+            if record.kind == AssetKind::Media {
+                let path = outputs.remove(&record.key).ok_or_else(|| invalid("a reviewed conversion output is missing"))?.canonicalize()?;
+                if !path.is_file() || path.extension().and_then(|value| value.to_str()) != Some(extension) {
+                    return Err(invalid("a conversion output does not match the reviewed format"));
+                }
+                let stamp = crate::source::Stamp::read(&path)?;
+                let output = Source::CheckedFile { path, stamp };
+                let mut reader = output.reader()?;
+                let digest = fingerprint(&mut reader, cancel)?;
+                reader.check()?;
+                drop(reader);
+                record.fingerprint = Some(digest);
+                let original = operation.source.replace(output).ok_or_else(|| invalid("a reviewed conversion source is missing"))?;
+                original.check()?;
+                self.source_guards.push(original);
+            }
+            required = required.checked_add(record.size()).ok_or_else(|| invalid("sync size overflow"))?;
+        }
+        if !outputs.is_empty() { return Err(invalid("unexpected conversion outputs")); }
+        for (action, operation) in self.actions.iter_mut().zip(&self.operations) {
+            if let (Action::Copy { bytes, .. }, Some(record)) = (action, &operation.desired) { *bytes = record.size(); }
+        }
+        self.required_bytes = required;
+        self.deferred_conversion = None;
+        Ok(())
+    }
 }
 
 /// I resolve the whole selection before suggesting any deletion. A missing file or playlist
 /// member fails the plan, rather than silently becoming an empty desired collection.
 pub fn prepare(state: &State, transport: &mut dyn Transport, inputs: &[Input], playlists: &[Playlist],
     remove_unselected: bool, cancel: &Cancellation) -> Result<Plan> {
-    prepare_inner(state, transport, inputs, playlists, remove_unselected, false, cancel, false, &mut |_| ())
+    prepare_inner(state, transport, inputs, playlists, remove_unselected, false, None, cancel, false, &mut |_| ())
 }
 
 /// I inspect destination metadata for a fast preview. Presence is not integrity verification.
@@ -68,16 +114,29 @@ pub fn prepare_review_with_progress(state: &State, transport: &mut dyn Transport
 pub fn prepare_review_with_progress_and_absolute_paths(state: &State, transport: &mut dyn Transport,
     inputs: &[Input], playlists: &[Playlist], remove_unselected: bool, absolute_playlist_paths: bool,
     cancel: &Cancellation, progress: &mut (dyn FnMut(crate::ReviewProgress) + Send)) -> Result<Plan> {
+    prepare_review_impl(state, transport, inputs, playlists, remove_unselected, absolute_playlist_paths, None, cancel, progress)
+}
+
+pub fn prepare_conversion_review(state: &State, transport: &mut dyn Transport,
+    inputs: &[Input], playlists: &[Playlist], remove_unselected: bool, absolute_playlist_paths: bool,
+    extension: &'static str, cancel: &Cancellation, progress: &mut (dyn FnMut(crate::ReviewProgress) + Send)) -> Result<Plan> {
+    if !matches!(extension, "mp3" | "m4a") { return Err(invalid("unsupported sync conversion format")); }
+    prepare_review_impl(state, transport, inputs, playlists, remove_unselected, absolute_playlist_paths, Some(extension), cancel, progress)
+}
+
+fn prepare_review_impl(state: &State, transport: &mut dyn Transport, inputs: &[Input], playlists: &[Playlist],
+    remove_unselected: bool, absolute_playlist_paths: bool, conversion: Option<&'static str>, cancel: &Cancellation,
+    progress: &mut (dyn FnMut(crate::ReviewProgress) + Send)) -> Result<Plan> {
     transport.set_cancellation(cancel);
     // The review snapshot is scoped to this call and never reaches execution or recovery.
     transport.begin_review();
-    let result = prepare_inner(state, transport, inputs, playlists, remove_unselected, absolute_playlist_paths, cancel, true, progress);
+    let result = prepare_inner(state, transport, inputs, playlists, remove_unselected, absolute_playlist_paths, conversion, cancel, true, progress);
     transport.end_review();
     result
 }
 
 fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input], playlists: &[Playlist],
-    remove_unselected: bool, absolute_playlist_paths: bool, cancel: &Cancellation, metadata_review: bool,
+    remove_unselected: bool, absolute_playlist_paths: bool, conversion: Option<&'static str>, cancel: &Cancellation, metadata_review: bool,
     progress: &mut (dyn FnMut(crate::ReviewProgress) + Send)) -> Result<Plan> {
     transport.set_cancellation(cancel);
     cancel.check()?;
@@ -113,7 +172,10 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
         if !source.is_file() { return Err(invalid("selected sync source is not a regular file")); }
         let stamp = crate::source::Stamp::read(&source)?;
         selected_bytes = selected_bytes.checked_add(stamp.size).ok_or_else(|| invalid("sync size overflow"))?;
-        let extension = input.source.extension().and_then(|s| s.to_str()).filter(|s| !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        let extension = match conversion {
+            Some(extension) => Some(extension),
+            None => input.source.extension().and_then(|s| s.to_str()),
+        }.filter(|s| !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
             .ok_or_else(|| invalid("selected media needs a portable file extension"))?.to_ascii_lowercase();
         let generated = RelativePath::new(format!("Music/{}/{}/{}", component(&input.artist),
             component(&input.album), crate::paths::media_filename(&input.title, &extension)?))?;
@@ -126,13 +188,17 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
             Some(_) => return Err(conflict("ambiguous managed device paths differ only by case")),
             _ => generated,
         };
-        let previous = known.get(&path).filter(|record| record.kind == AssetKind::Media && record.key == input.id);
-        let legacy = if previous.is_some_and(|record| record.source_stamp.is_none()) {
+        // Bump the recipe version if the encoder settings or tag-writing rules change.
+        let conversion_key = conversion.map(|extension| format!("{extension}:v1:{}", input.track_number));
+        let previous = known.get(&path).filter(|record| record.kind == AssetKind::Media && record.key == input.id
+            && record.conversion_key == conversion_key && (conversion.is_none()
+                || (record.title == input.title && record.artist == input.artist && record.album == input.album)));
+        let legacy = if conversion.is_none() && previous.is_some_and(|record| record.source_stamp.is_none()) {
             source_cache.cached(&source)?
         } else { None };
         let previous = previous.filter(|record| record.source_stamp.as_ref() == Some(&stamp)
             || (record.source_stamp.is_none() && legacy.is_some() && record.fingerprint == legacy));
-        let digest = if metadata_review && !input.force_hash { previous.and_then(|record| record.fingerprint.clone()) }
+        let digest = if conversion.is_some() || (metadata_review && !input.force_hash) { previous.and_then(|record| record.fingerprint.clone()) }
             else { Some(source_cache.fingerprint(&source, cancel, false)?) };
         stamp.check(&source)?;
         let checked = Source::CheckedFile { path:source, stamp:stamp.clone() };
@@ -141,7 +207,7 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
             desired.remove(&earlier);
             duplicate_tracks += 1;
         }
-        desired.insert(path, (Managed { fingerprint:digest, source_stamp:Some(stamp), kind:AssetKind::Media, key:input.id.clone(),
+        desired.insert(path, (Managed { fingerprint:digest, source_stamp:Some(stamp), conversion_key, kind:AssetKind::Media, key:input.id.clone(),
             title:input.title.clone(),artist:input.artist.clone(),album:input.album.clone() }, checked));
     }
     progress(crate::ReviewProgress { stage:"sources", completed:inputs.len(), total:inputs.len(), current_path:String::new(), selected_bytes });
@@ -169,7 +235,7 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
         let id = hash_text(&playlist.id);
         let path = RelativePath::new(format!("Playlists/{}--{}.m3u8", component(&playlist.name), &id[..16]))?;
         let digest = fingerprint(&mut bytes.as_slice(), cancel)?;
-        desired.insert(path, (Managed { fingerprint:Some(digest), source_stamp:None, kind:AssetKind::Playlist, key:playlist.id.clone(),
+        desired.insert(path, (Managed { fingerprint:Some(digest), source_stamp:None, conversion_key:None, kind:AssetKind::Playlist, key:playlist.id.clone(),
             title:playlist.name.clone(),artist:String::new(),album:String::new() }, Source::Bytes(bytes)));
     }
     // A naming change is not a request to migrate selected tracks' old copies.
@@ -192,6 +258,7 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
     let mut actions = Vec::new();
     let mut required_bytes = 0u64;
     let mut unchanged = 0;
+    let mut deferred_conversion = None;
     // I publish all media before any playlist can reference it, then remove obsolete owned files.
     // A missing managed top-level folder proves every selected child is absent.
     // I never enumerate unrelated music outside the paired root.
@@ -218,8 +285,12 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
             if actual.is_some() && actual == record.fingerprint && known.get(path).is_some_and(|old| old.key == record.key) {
                 unchanged += 1; source_guards.push(source.clone()); continue;
             }
-            required_bytes = required_bytes.checked_add(record.size()).ok_or_else(|| invalid("sync size overflow"))?;
-            actions.push(Action::Copy { path:path.clone(), bytes:record.size(), replaces:actual.is_some(),info:ActionInfo::of(record,path) });
+            let bytes = if kind == AssetKind::Media && conversion.is_some() {
+                deferred_conversion = conversion;
+                0
+            } else { record.size() };
+            required_bytes = required_bytes.checked_add(bytes).ok_or_else(|| invalid("sync size overflow"))?;
+            actions.push(Action::Copy { path:path.clone(), bytes, replaces:actual.is_some(),info:ActionInfo::of(record,path) });
             operations.push(Operation { path:path.clone(), previous:actual, desired:Some(record.clone()), source:Some(source.clone()) });
         }
     }
@@ -242,12 +313,14 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
     }
     progress(crate::ReviewProgress { stage:"space", completed:destination_completed, total:destination_total, current_path:String::new(), selected_bytes });
     cancel.check()?;
-    let available = transport.available_bytes()?;
-    cancel.check()?;
-    if !operations.is_empty() && available < required_bytes { return Err(crate::Error::Space { required:required_bytes, available }); }
+    if deferred_conversion.is_none() {
+        let available = transport.available_bytes()?;
+        cancel.check()?;
+        if !operations.is_empty() && available < required_bytes { return Err(crate::Error::Space { required:required_bytes, available }); }
+    }
     if !metadata_review { source_cache.save(state)?; }
     Ok(Plan { id:crate::token(), target, revision:state.revision()?, operations, actions, required_bytes, unchanged, duplicate_tracks,
-        source_bytes_hashed:source_cache.bytes_hashed, metadata_review, source_guards })
+        source_bytes_hashed:source_cache.bytes_hashed, metadata_review, deferred_conversion, source_guards })
 }
 
 fn previous_media_name(path: &RelativePath, record: &Managed) -> bool {

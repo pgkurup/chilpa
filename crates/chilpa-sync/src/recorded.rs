@@ -92,6 +92,7 @@ mod tests {
                 source: None,
                 desired: Some(Managed {
                     source_stamp: None,
+                    conversion_key: None,
                     fingerprint: Some(Fingerprint {
                         size: 42,
                         sha256: "b".repeat(64),

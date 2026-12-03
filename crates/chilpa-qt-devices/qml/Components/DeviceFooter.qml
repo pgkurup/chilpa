@@ -10,7 +10,8 @@ Column {
     property string conversionFormat: "original"
     readonly property string token: status.phase === "review" ? status.plan || "" : ""
     property bool progressExpanded: false
-    readonly property bool reviewing: ["preparing", "downloading", "cancelling"].includes(status.phase) && !!status.review_stage
+    readonly property bool reviewing: (["preparing", "downloading", "cancelling"].includes(status.phase)
+        || (status.phase === "transferring" && status.review_stage === "transcoding")) && !!status.review_stage
     onReviewingChanged: if (reviewing) progressExpanded = true
     signal previewAsked()
     signal recoverAsked()
@@ -100,7 +101,7 @@ Column {
             objectName: "deviceSyncNow"
             visible: !footer.status.busy && footer.token !== ""
             kind: "primary"
-            text: I18n.tr("Sync now", I18n.rev)
+            text: footer.conversionFormat === "original" ? I18n.tr("Sync now", I18n.rev) : I18n.tr("Convert and sync now", I18n.rev)
             enabled: (footer.document.change_count || 0) > 0 && ((footer.status.removals || 0) === 0 || approval.checked)
             onClicked: footer.syncAsked(footer.token, approval.checked, verification.checked)
         }

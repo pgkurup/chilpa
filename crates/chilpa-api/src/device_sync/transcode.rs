@@ -37,7 +37,7 @@ impl Conversion {
         }
     }
 
-    fn extension(self) -> &'static str {
+    pub(super) fn extension(self) -> &'static str {
         match self {
             Self::Aac => "m4a",
             Self::Mp3 => "mp3",

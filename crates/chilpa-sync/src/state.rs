@@ -11,6 +11,7 @@ pub(crate) struct Managed {
     // A missing digest is permitted only in a pending copy, before staging completes.
     pub fingerprint: Option<Fingerprint>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub source_stamp: Option<crate::source::Stamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub conversion_key: Option<String>,
     pub kind: AssetKind, pub key: String,
     #[serde(default)] pub title: String,
     #[serde(default)] pub artist: String,
@@ -197,7 +198,7 @@ mod tests {
     use super::*;
 
     fn deferred_record() -> Managed {
-        Managed { fingerprint:None, source_stamp:None, kind:AssetKind::Media, key:"fixture".into(),
+        Managed { fingerprint:None, source_stamp:None, conversion_key:None, kind:AssetKind::Media, key:"fixture".into(),
             title:"Fixture".into(), artist:String::new(), album:String::new() }
     }
 
