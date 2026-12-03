@@ -76,15 +76,15 @@ fn title_collisions_keep_only_the_last_audio_and_use_its_path_in_playlists() {
         assert_eq!(plan.duplicate_tracks(), 2);
         let files = copies(&plan);
         assert_eq!(files.len(), 2);
-        assert_eq!(files[0].as_str(), "Music/Artist_ Name/Album_/shared_ title.flac");
+        assert_eq!(files[0].as_str(), "Music/Artist_ Name/Album_/shared_ ti.flac");
         synchronize(&mut rig.state, &mut rig.device, &plan, plan.id(), false, &cancel, &mut |_| ()).unwrap();
         let media = rig.root.path().join(files[0].as_str());
         assert_eq!(std::fs::read(&media).unwrap(), b"last song");
         assert_eq!(std::fs::read_dir(media.parent().unwrap()).unwrap().count(), 1);
         let text = std::fs::read_to_string(rig.root.path().join(files[1].as_str())).unwrap();
         let entries: Vec<_> = text.lines().skip(1).collect();
-        let expected = if absolute { r"D:\Chilpa\Music\Artist_ Name\Album_\shared_ title.flac" }
-            else { "../Music/Artist_ Name/Album_/shared_ title.flac" };
+        let expected = if absolute { r"D:\Chilpa\Music\Artist_ Name\Album_\shared_ ti.flac" }
+            else { "../Music/Artist_ Name/Album_/shared_ ti.flac" };
         assert_eq!(entries, vec![expected; 4]);
         for entry in entries {
             let path = if absolute { rig.root.path().join(entry.strip_prefix(r"D:\Chilpa\").unwrap().replace('\\', "/")) }

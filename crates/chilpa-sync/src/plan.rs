@@ -116,11 +116,12 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
         let extension = input.source.extension().and_then(|s| s.to_str()).filter(|s| !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
             .ok_or_else(|| invalid("selected media needs a portable file extension"))?.to_ascii_lowercase();
         let generated = RelativePath::new(format!("Music/{}/{}/{}", component(&input.artist),
-            component(&input.album), crate::paths::media_filename(&input.title, &extension)))?;
+            component(&input.album), crate::paths::media_filename(&input.title, &extension)?))?;
         let name = generated.as_str().to_lowercase();
         // Keep the spelling of an already managed path when only its case differs.
         // This lets the journal replace one path on both case-sensitive and insensitive storage.
         let path = match known_by_name.get(&name).map(Vec::as_slice) {
+            Some([path]) if path.filename().chars().count() > crate::paths::MEDIA_FILENAME_LIMIT => generated,
             Some([path]) => (**path).clone(),
             Some(_) => return Err(conflict("ambiguous managed device paths differ only by case")),
             _ => generated,
@@ -173,7 +174,7 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
     }
     // A naming change is not a request to migrate selected tracks' old copies.
     let retain_media = |path: &RelativePath, record: &Managed| record.kind == AssetKind::Media
-        && (!remove_unselected || (tracks.contains_key(record.key.as_str()) && legacy_media_name(path, record)));
+        && (!remove_unselected || (tracks.contains_key(record.key.as_str()) && previous_media_name(path, record)));
     // Retained files still belong to this manifest when pruning is disabled.
     // I reject a batch before it can create a manifest that the next run cannot read.
     let retained = desired.iter().map(|(path, (record, _))| (path, record))
@@ -249,8 +250,13 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
         source_bytes_hashed:source_cache.bytes_hashed, metadata_review, source_guards })
 }
 
-fn legacy_media_name(path: &RelativePath, record: &Managed) -> bool {
-    let Some((stem, _)) = path.filename().rsplit_once('.') else { return false };
+fn previous_media_name(path: &RelativePath, record: &Managed) -> bool {
+    let filename = path.filename();
+    let Some((stem, extension)) = filename.rsplit_once('.') else { return false };
+    if filename.chars().count() > crate::paths::MEDIA_FILENAME_LIMIT && extension.len() <= 16
+        && filename.to_lowercase() == crate::paths::previous_media_filename(&record.title, extension).to_lowercase() {
+        return true;
+    }
     let Some((label, suffix)) = stem.rsplit_once("--") else { return false };
     let Some((number, _)) = label.split_once(" - ") else { return false };
     let Some((id, version)) = suffix.split_once('-') else { return false };
