@@ -78,7 +78,7 @@ pub struct Service {
     review_result: Arc<Mutex<(bool, Option<Ready>)>>,
     pending: Option<Receiver<Result<Outcome, UiError>>>,
     cancel: Cancellation,
-    progress: Arc<Mutex<Option<chilpa_sync::Progress>>>,
+    progress: Arc<Mutex<Option<work::ApplyProgress>>>,
     review_progress: Arc<Mutex<Option<chilpa_sync::ReviewProgress>>>,
     revision: u64,
     view_loaded: bool,
@@ -631,10 +631,9 @@ impl Service {
         let ready = self.ready.take().unwrap();
         let total = ready.plan.actions().len();
         let progress = self.progress.clone();
-        let conversion_progress = self.review_progress.clone();
         let converting = ready.plan.needs_conversion();
         self.launch("transferring", move |store, _, cancel| {
-            work::apply(&store, ready, approve_removals, verify_copies, &cancel, &progress, &conversion_progress)?;
+            work::apply(&store, ready, approve_removals, verify_copies, &cancel, &progress)?;
             Ok(Outcome::Applied)
         })?;
         if converting { self.status.review_stage = "transcoding".into(); }
@@ -738,22 +737,35 @@ impl Service {
         }
         if let Ok(mut slot) = self.progress.lock() {
             if let Some(p) = slot.take() {
-                self.status.review_stage.clear();
-                self.status.completed = p.completed_files;
-                self.status.total = p.total_files;
-                self.status.transferred = super::bytes(p.transferred_bytes);
-                self.status.verifying = p.verifying;
-                self.status.current = self
-                    .rows
-                    .get(p.completed_files)
-                    .filter(|r| r.path == p.current_path)
-                    .or_else(|| {
-                        self.rows
-                            .get(p.completed_files.saturating_sub(1))
+                match p {
+                    work::ApplyProgress::Converting(p) => {
+                        self.status.review_stage = p.stage.into();
+                        self.status.completed = p.completed;
+                        self.status.total = p.total;
+                        self.status.current = p.current_path;
+                        self.status.selected_bytes.clear();
+                        self.status.transferred.clear();
+                        self.status.verifying = false;
+                    }
+                    work::ApplyProgress::Transferring(p) => {
+                        self.status.review_stage.clear();
+                        self.status.completed = p.completed_files;
+                        self.status.total = p.total_files;
+                        self.status.transferred = super::bytes(p.transferred_bytes);
+                        self.status.verifying = p.verifying;
+                        self.status.current = self
+                            .rows
+                            .get(p.completed_files)
                             .filter(|r| r.path == p.current_path)
-                    })
-                    .map(|r| r.title.clone())
-                    .unwrap_or_default();
+                            .or_else(|| {
+                                self.rows
+                                    .get(p.completed_files.saturating_sub(1))
+                                    .filter(|r| r.path == p.current_path)
+                            })
+                            .map(|r| r.title.clone())
+                            .unwrap_or_default();
+                    }
+                }
                 changed = true;
             }
         }

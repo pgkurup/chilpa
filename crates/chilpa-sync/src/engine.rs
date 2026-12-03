@@ -1,5 +1,8 @@
-use crate::{conflict, invalid, state::Pending, transport::Transport, Cancellation, Plan, Progress,
+use crate::{conflict, invalid, state::{Operation, Pending}, transport::Transport, AssetKind, Cancellation, Plan, Progress,
     RelativePath, Result, State, Target};
+use std::{collections::BTreeMap, path::{Path, PathBuf}};
+
+const CONVERSION_BATCH_SIZE: usize = 5;
 
 fn marker() -> RelativePath { RelativePath::new(".chilpa-sync/identity.json").unwrap() }
 
@@ -121,6 +124,10 @@ pub fn check_approved_plan(state: &State, transport: &mut dyn Transport, plan: &
     }
     check_target(transport, &plan.target, cancel)?;
     cancel.check()?;
+    check_sources(plan, cancel)
+}
+
+fn check_sources(plan: &Plan, cancel: &Cancellation) -> Result<()> {
     for source in plan.source_guards.iter().chain(plan.operations.iter().filter_map(|op| op.source.as_ref())) {
         cancel.check()?; source.check()?;
     }
@@ -133,12 +140,77 @@ pub fn synchronize_with_verification(state: &mut State, transport: &mut dyn Tran
     progress: &mut (dyn FnMut(Progress) + Send)) -> Result<()> {
     if plan.needs_conversion() { return Err(invalid("the reviewed audio must be converted before syncing")); }
     check_approved_plan(state, transport, plan, approved_plan, approve_removals, cancel)?;
-    if plan.operations.is_empty() { return Ok(()); }
-    let free = transport.available_bytes()?;
-    if free < plan.required_bytes() { return Err(crate::Error::Space { required:plan.required_bytes(), available:free }); }
-    for operation in &plan.operations {
+    execute_operations(state, transport, plan, &plan.operations, plan.required_bytes(), 0, verify_copies, cancel, progress)
+}
+
+/// Execute one approved plan, staging at most five encoded tracks at a time. The encoder
+/// returns a guard that keeps its temporary files alive until their batch is transferred.
+pub fn synchronize_with_conversion<E: From<crate::Error>, G>(state: &mut State, transport: &mut dyn Transport, plan: &Plan,
+    approved_plan: &str, approve_removals: bool, verify_copies: bool, cancel: &Cancellation,
+    mut encode: impl FnMut(&[(&str, &Path)]) -> std::result::Result<(BTreeMap<String, PathBuf>, G), E>,
+    progress: &mut (dyn FnMut(Progress) + Send)) -> std::result::Result<(), E> {
+    let extension = plan.conversion_extension().ok_or_else(|| invalid("this sync plan has no deferred conversion"))?;
+    check_approved_plan(state, transport, plan, approved_plan, approve_removals, cancel)?;
+    if state.interrupted()? { return Err(conflict("recover the interrupted sync before starting another").into()); }
+
+    // Review orders media copies first, followed by playlists and then removals.
+    let media_count = plan.operations.iter().take_while(|op| op.desired.as_ref().is_some_and(|r| r.kind == AssetKind::Media)).count();
+    let (media, remaining) = plan.operations.split_at(media_count);
+    let mut completed = 0;
+    for batch in media.chunks(CONVERSION_BATCH_SIZE) {
         cancel.check()?;
-        progress(Progress { completed_files:0, total_files:plan.actions().len(), current_path:operation.path.to_string(), transferred_bytes:0, verifying:false });
+        check_target(transport, &plan.target, cancel)?;
+        let mut sources = Vec::with_capacity(batch.len());
+        for operation in batch {
+            let record = operation.desired.as_ref().ok_or_else(|| invalid("a reviewed conversion record is missing"))?;
+            let Some(source @ crate::model::Source::CheckedFile { path, .. }) = operation.source.as_ref() else {
+                return Err(invalid("a reviewed conversion source is missing").into());
+            };
+            source.check()?;
+            sources.push((record.key.as_str(), path.as_path()));
+        }
+        let (mut outputs, _files) = encode(&sources)?;
+        let mut operations = batch.to_vec();
+        for operation in &mut operations {
+            cancel.check()?;
+            let record = operation.desired.as_mut().ok_or_else(|| invalid("a reviewed conversion record is missing"))?;
+            let path = outputs.remove(&record.key).ok_or_else(|| invalid("a reviewed conversion output is missing"))?;
+            let (output, digest) = crate::plan::encoded_source(path, extension, cancel)?;
+            let original = operation.source.replace(output).ok_or_else(|| invalid("a reviewed conversion source is missing"))?;
+            original.check()?;
+            record.fingerprint = Some(digest);
+        }
+        if !outputs.is_empty() { return Err(invalid("unexpected conversion outputs").into()); }
+        execute_operations(state, transport, plan, &operations, required_bytes(&operations)?, completed, verify_copies, cancel, progress)?;
+        completed += operations.len();
+    }
+
+    // Do not publish playlists or prune old media if any reviewed source changed during conversion.
+    check_sources(plan, cancel)?;
+    execute_operations(state, transport, plan, remaining, required_bytes(remaining)?, completed, verify_copies, cancel, progress)?;
+    Ok(())
+}
+
+fn required_bytes(operations: &[Operation]) -> Result<u64> {
+    let mut copies = operations.iter().filter_map(|op| op.desired.as_ref()).peekable();
+    let reserve = if copies.peek().is_some() { crate::SPACE_RESERVE } else { 0 };
+    copies.try_fold(reserve, |total, record| total.checked_add(record.size()).ok_or_else(|| invalid("sync size overflow")))
+}
+
+fn execute_operations(state: &mut State, transport: &mut dyn Transport, plan: &Plan, operations: &[Operation],
+    required_bytes: u64, completed: usize, verify_copies: bool, cancel: &Cancellation,
+    progress: &mut (dyn FnMut(Progress) + Send)) -> Result<()> {
+    if operations.is_empty() { return Ok(()); }
+    let total = plan.actions().len();
+    let converting = plan.needs_conversion();
+    if converting { check_target(transport, &plan.target, cancel)?; }
+    let free = transport.available_bytes()?;
+    if free < required_bytes { return Err(crate::Error::Space { required:required_bytes, available:free }); }
+    for operation in operations {
+        cancel.check()?;
+        if !converting {
+            progress(Progress { completed_files:0, total_files:total, current_path:operation.path.to_string(), transferred_bytes:0, verifying:false });
+        }
         if !matches_metadata(transport, &operation.path, operation.previous.as_ref())? {
             return Err(conflict(format!("device content changed after preview at {}", operation.path)));
         }
@@ -150,21 +222,22 @@ pub fn synchronize_with_verification(state: &mut State, transport: &mut dyn Tran
             return Err(conflict(format!("device content changed before replacement at {}", operation.path)));
         }
     }
-    state.start(&plan.operations)?;
+    state.start(operations)?;
     let pending = state.pending()?;
     for (index, (position, pending)) in pending.iter().enumerate() {
+        let index = completed + index;
         cancel.check()?;
         check_target(transport, &plan.target, cancel)?;
         let mut staged = pending.clone();
         let operation = &mut staged.operation;
-        progress(Progress { completed_files:index, total_files:plan.actions().len(), current_path:operation.path.to_string(), transferred_bytes:0, verifying:false });
+        progress(Progress { completed_files:index, total_files:total, current_path:operation.path.to_string(), transferred_bytes:0, verifying:false });
         if let Some(wanted) = &mut operation.desired {
             let source = operation.source.as_ref().ok_or_else(|| invalid("sync operation has no source"))?;
             if let Some(parent) = pending.stage.parent() { transport.create_dir_all(&parent)?; }
             let mut input = source.reader()?;
             let mut hashed = crate::source::DigestReader::new(&mut input, cancel);
             let written = transport.write_new(&pending.stage, &mut hashed, wanted.size(), cancel, &mut |bytes| {
-                progress(Progress { completed_files:index, total_files:plan.actions().len(),
+                progress(Progress { completed_files:index, total_files:total,
                     current_path:operation.path.to_string(), transferred_bytes:bytes, verifying:false });
             });
             cancel.check()?;
@@ -177,7 +250,7 @@ pub fn synchronize_with_verification(state: &mut State, transport: &mut dyn Tran
             wanted.fingerprint = Some(digest);
             let valid = if verify_copies {
                 transport.fingerprint_with_progress(&pending.stage, cancel, &mut |bytes| {
-                    progress(Progress { completed_files:index, total_files:plan.actions().len(), current_path:operation.path.to_string(), transferred_bytes:bytes, verifying:true });
+                    progress(Progress { completed_files:index, total_files:total, current_path:operation.path.to_string(), transferred_bytes:bytes, verifying:true });
                 })?.as_ref() == wanted.fingerprint.as_ref()
             } else { matches_metadata(transport, &pending.stage, wanted.fingerprint.as_ref())? };
             if !valid {
@@ -208,7 +281,7 @@ pub fn synchronize_with_verification(state: &mut State, transport: &mut dyn Tran
         transport.published(&operation.path, cancel)?;
         if operation.previous.is_some() { transport.remove_file(&pending.backup)?; }
         state.finished(*position)?;
-        progress(Progress { completed_files:index + 1, total_files:plan.actions().len(),
+        progress(Progress { completed_files:index + 1, total_files:total,
             current_path:operation.path.to_string(), transferred_bytes:operation.desired.as_ref().map_or(0, |m| m.size()), verifying:false });
     }
     Ok(())

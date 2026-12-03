@@ -65,16 +65,8 @@ impl Plan {
             cancel.check()?;
             let Some(record) = operation.desired.as_mut() else { continue };
             if record.kind == AssetKind::Media {
-                let path = outputs.remove(&record.key).ok_or_else(|| invalid("a reviewed conversion output is missing"))?.canonicalize()?;
-                if !path.is_file() || path.extension().and_then(|value| value.to_str()) != Some(extension) {
-                    return Err(invalid("a conversion output does not match the reviewed format"));
-                }
-                let stamp = crate::source::Stamp::read(&path)?;
-                let output = Source::CheckedFile { path, stamp };
-                let mut reader = output.reader()?;
-                let digest = fingerprint(&mut reader, cancel)?;
-                reader.check()?;
-                drop(reader);
+                let path = outputs.remove(&record.key).ok_or_else(|| invalid("a reviewed conversion output is missing"))?;
+                let (output, digest) = encoded_source(path, extension, cancel)?;
                 record.fingerprint = Some(digest);
                 let original = operation.source.replace(output).ok_or_else(|| invalid("a reviewed conversion source is missing"))?;
                 original.check()?;
@@ -90,6 +82,22 @@ impl Plan {
         self.deferred_conversion = None;
         Ok(())
     }
+
+    pub(crate) fn conversion_extension(&self) -> Option<&'static str> { self.deferred_conversion }
+}
+
+pub(crate) fn encoded_source(path: PathBuf, extension: &str, cancel: &Cancellation) -> Result<(Source, crate::Fingerprint)> {
+    let path = path.canonicalize()?;
+    if path.extension().and_then(|value| value.to_str()) != Some(extension) {
+        return Err(invalid("a conversion output does not match the reviewed format"));
+    }
+    let stamp = crate::source::Stamp::read(&path)?;
+    let output = Source::CheckedFile { path, stamp };
+    let mut reader = output.reader()?;
+    let digest = fingerprint(&mut reader, cancel)?;
+    reader.check()?;
+    drop(reader);
+    Ok((output, digest))
 }
 
 /// I resolve the whole selection before suggesting any deletion. A missing file or playlist

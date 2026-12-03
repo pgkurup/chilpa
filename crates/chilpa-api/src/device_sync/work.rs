@@ -12,6 +12,7 @@ use super::{
 use chilpa_sync::{transport::Transport, Action, Cancellation, Plan, State};
 use serde::Serialize;
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -45,6 +46,11 @@ pub(crate) struct Ready {
     conversion: Conversion,
     conversion_inputs: Vec<chilpa_sync::Input>,
     pub _temporary_files: Vec<tempfile::TempDir>,
+}
+
+pub(super) enum ApplyProgress {
+    Converting(chilpa_sync::ReviewProgress),
+    Transferring(chilpa_sync::Progress),
 }
 
 /// The local folder a sync to this destination writes into, or `None` for a
@@ -271,14 +277,13 @@ pub(crate) fn prepare(
         _temporary_files: episode_files.into_iter().collect(),
     })
 }
-pub(crate) fn apply(
+pub(super) fn apply(
     store: &Store,
-    mut ready: Ready,
+    ready: Ready,
     approve_removals: bool,
     verify_copies: bool,
     cancel: &Cancellation,
-    progress: &Arc<Mutex<Option<chilpa_sync::Progress>>>,
-    conversion_progress: &Arc<Mutex<Option<chilpa_sync::ReviewProgress>>>,
+    progress: &Arc<Mutex<Option<ApplyProgress>>>,
 ) -> Result<(), UiError> {
     let current = store
         .read()?
@@ -299,32 +304,39 @@ pub(crate) fn apply(
     }
     let mut device = transport(&current.root, &ready.destination, false, cancel)?;
     let mut state = checked_state(store, &current, device.as_mut(), cancel)?;
-    let _converted_files = if ready.plan.needs_conversion() {
-        chilpa_sync::check_approved_plan(&state, device.as_mut(), &ready.plan, ready.plan.id(), approve_removals, cancel)
-            .map_err(UiError::from)?;
-        let files = super::transcode::convert(&mut ready.conversion_inputs, ready.conversion, cancel, &mut |value| {
-            if let Ok(mut slot) = conversion_progress.lock() { *slot = Some(value); }
-        })?;
-        let outputs = ready.conversion_inputs.drain(..).map(|input| (input.id, input.source)).collect();
-        ready.plan.materialize_conversion(outputs, cancel).map_err(UiError::from)?;
-        files
-    } else { None };
-    let result = chilpa_sync::synchronize_with_verification(
-        &mut state,
-        device.as_mut(),
-        &ready.plan,
-        ready.plan.id(),
-        approve_removals,
-        verify_copies,
-        cancel,
-        &mut |value| {
-            if let Ok(mut slot) = progress.lock() {
-                *slot = Some(value);
-            }
-        },
-    );
-    result.map_err(|error| {
-        let mut error = UiError::from(error);
+    let report = |value| {
+        if let Ok(mut slot) = progress.lock() { *slot = Some(value); }
+    };
+    let mut transfer = |value| report(ApplyProgress::Transferring(value));
+    let plan = &ready.plan;
+    let result = if plan.needs_conversion() {
+        let conversion = ready.conversion;
+        let mut inputs: BTreeMap<_, _> = ready.conversion_inputs.into_iter().map(|input| (input.id.clone(), input)).collect();
+        let total = inputs.len();
+        let mut completed = 0;
+        chilpa_sync::synchronize_with_conversion(&mut state, device.as_mut(), plan, plan.id(), approve_removals,
+            verify_copies, cancel, |sources| -> Result<_, UiError> {
+                let mut batch = Vec::with_capacity(sources.len());
+                for &(id, path) in sources {
+                    let mut input = inputs.remove(id).ok_or_else(|| UiError::from(
+                        chilpa_sync::Error::Invalid("a reviewed conversion input is missing".into())))?;
+                    input.source = path.to_path_buf();
+                    batch.push(input);
+                }
+                let files = super::transcode::convert(&mut batch, conversion, cancel, &mut |mut value| {
+                    value.completed += completed;
+                    value.total = total;
+                    report(ApplyProgress::Converting(value));
+                })?;
+                completed += batch.len();
+                let outputs = batch.into_iter().map(|input| (input.id, input.source)).collect();
+                Ok((outputs, files))
+            }, &mut transfer)
+    } else {
+        chilpa_sync::synchronize_with_verification(&mut state, device.as_mut(), plan, plan.id(), approve_removals,
+            verify_copies, cancel, &mut transfer).map_err(UiError::from)
+    };
+    result.map_err(|mut error| {
         error.recovery = state.interrupted().unwrap_or(false);
         error
     })
