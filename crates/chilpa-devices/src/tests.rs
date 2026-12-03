@@ -45,6 +45,7 @@ fn incremental_sync_preserves_bytes_playlist_order_and_duplicates() {
     let text = std::fs::read_to_string(rig.root.path().join(list.as_str())).unwrap();
     let entries: Vec<_> = text.lines().skip(1).collect();
     assert_eq!(entries.len(), 3);
+    assert_eq!(entries[1], "../Music/Artist_ Name/Album_/a.flac");
     assert_eq!(entries[0], entries[2]);
     assert_ne!(entries[0], entries[1]);
     for entry in &entries { assert!(rig.root.path().join("Playlists").join(entry).is_file()); }
@@ -53,7 +54,75 @@ fn incremental_sync_preserves_bytes_playlist_order_and_duplicates() {
     let next = rig.sync(&[a, b], &lists, false);
     assert!(next.actions().is_empty());
     assert_eq!(next.unchanged_files(), 3);
+    assert_eq!(next.duplicate_tracks(), 0);
     assert_eq!(rig.state.revision().unwrap(), revision);
+}
+
+#[test]
+fn title_collisions_keep_only_the_last_audio_and_use_its_path_in_playlists() {
+    for absolute in [false, true] {
+        let mut rig = Rig::new();
+        let mut a = rig.input("a", b"old audio");
+        a.title = "Shared: Title".into();
+        let mut b = rig.input("b", b"middle audio");
+        b.title = "SHARED_ TITLE".into();
+        let mut c = rig.input("c", b"last song");
+        c.title = "shared_ title".into();
+        let inputs = [a, b, c];
+        let lists = [playlist(&["a", "b", "c", "a"])];
+        let cancel = Cancellation::default();
+        let plan = prepare_review_with_progress_and_absolute_paths(&rig.state, &mut rig.device,
+            &inputs, &lists, false, absolute, &cancel, &mut |_| ()).unwrap();
+        assert_eq!(plan.duplicate_tracks(), 2);
+        let files = copies(&plan);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].as_str(), "Music/Artist_ Name/Album_/shared_ title.flac");
+        synchronize(&mut rig.state, &mut rig.device, &plan, plan.id(), false, &cancel, &mut |_| ()).unwrap();
+        let media = rig.root.path().join(files[0].as_str());
+        assert_eq!(std::fs::read(&media).unwrap(), b"last song");
+        assert_eq!(std::fs::read_dir(media.parent().unwrap()).unwrap().count(), 1);
+        let text = std::fs::read_to_string(rig.root.path().join(files[1].as_str())).unwrap();
+        let entries: Vec<_> = text.lines().skip(1).collect();
+        let expected = if absolute { r"D:\Chilpa\Music\Artist_ Name\Album_\shared_ title.flac" }
+            else { "../Music/Artist_ Name/Album_/shared_ title.flac" };
+        assert_eq!(entries, vec![expected; 4]);
+        for entry in entries {
+            let path = if absolute { rig.root.path().join(entry.strip_prefix(r"D:\Chilpa\").unwrap().replace('\\', "/")) }
+                else { rig.root.path().join("Playlists").join(entry) };
+            assert_eq!(std::fs::read(path).unwrap(), b"last song");
+        }
+        let repeat = prepare_review_with_progress_and_absolute_paths(&rig.state, &mut rig.device,
+            &inputs, &lists, false, absolute, &cancel, &mut |_| ()).unwrap();
+        assert!(repeat.actions().is_empty());
+        assert_eq!(repeat.duplicate_tracks(), 2);
+
+        let replacement = prepare_review_with_progress_and_absolute_paths(&rig.state, &mut rig.device,
+            &inputs[..1], &[playlist(&["a"])], false, absolute, &cancel, &mut |_| ()).unwrap();
+        assert_eq!(replacement.duplicate_tracks(), 1);
+        assert_eq!(replacement.deletion_count(), 0);
+        assert!(matches!(&replacement.actions()[0], Action::Copy { replaces:true, path, .. } if path == &files[0]));
+        synchronize(&mut rig.state, &mut rig.device, &replacement, replacement.id(), false, &cancel, &mut |_| ()).unwrap();
+        assert_eq!(std::fs::read(media).unwrap(), b"old audio");
+    }
+}
+
+#[test]
+fn title_only_sync_does_not_migrate_an_existing_hash_named_copy() {
+    let mut rig = Rig::new();
+    let input = rig.input("legacy", b"audio");
+    let created = rig.sync(&[input.clone()], &[], false);
+    let current = copies(&created).remove(0);
+    use sha2::Digest;
+    let id = format!("{:x}", sha2::Sha256::digest(input.id.as_bytes()));
+    let legacy = format!("Music/Artist_ Name/Album_/01 - legacy--{}-m0123456789abcde.flac", &id[..16]);
+    std::fs::rename(rig.root.path().join(current.as_str()), rig.root.path().join(&legacy)).unwrap();
+    let db = rusqlite::Connection::open(rig.profile.path().join("sync.db")).unwrap();
+    db.execute("UPDATE sync_files SET path=?1 WHERE path=?2", [&legacy, current.as_str()]).unwrap();
+    let plan = rig.sync(&[input], &[playlist(&["legacy"])], true);
+    assert_eq!(plan.deletion_count(), 0);
+    assert_eq!(plan.duplicate_tracks(), 0);
+    assert!(rig.root.path().join(current.as_str()).is_file());
+    assert_eq!(std::fs::read(rig.root.path().join(legacy)).unwrap(), b"audio");
 }
 
 #[test]
@@ -150,7 +219,14 @@ fn same_size_device_edits_and_unowned_collisions_are_conflicts() {
     let a = rig.input("a", b"original");
     let plan = rig.sync(&[a.clone()], &[], false);
     std::fs::write(rig.root.path().join(copies(&plan)[0].as_str()), b"modified").unwrap();
-    assert!(matches!(prepare(&rig.state, &mut rig.device, &[a], &[], true, &Cancellation::default()), Err(Error::Conflict(_))));
+    let mut b = rig.input("same-title", b"new audio");
+    b.title = a.title.clone();
+    let cancel = Cancellation::default();
+    let update = prepare_review(&rig.state, &mut rig.device, &[b], &[], false, &cancel).unwrap();
+    assert!(matches!(synchronize(&mut rig.state, &mut rig.device, &update, update.id(), false, &cancel, &mut |_| ()), Err(Error::Conflict(_))));
+    assert!(!rig.state.interrupted().unwrap());
+    assert_eq!(std::fs::read(rig.root.path().join(copies(&plan)[0].as_str())).unwrap(), b"modified");
+    assert!(matches!(prepare(&rig.state, &mut rig.device, &[a], &[], true, &cancel), Err(Error::Conflict(_))));
     assert!(matches!(prepare(&rig.state, &mut rig.device, &[], &[], true, &Cancellation::default()), Err(Error::Conflict(_))));
     let mut clean = Rig::new();
     let b = clean.input("b", b"other");
@@ -427,7 +503,8 @@ fn review_caches_do_not_hide_source_edits_or_atomic_replacements() {
     std::fs::rename(replacement, &input.source).unwrap();
     let replaced = prepare_review(&rig.state, &mut rig.device, &[input], &[], false, &Cancellation::default()).unwrap();
     assert_eq!(replaced.source_bytes_hashed(), 0);
-    assert_ne!(copies(&changed), copies(&replaced));
+    assert_eq!(copies(&changed), copies(&replaced));
+    assert!(matches!(replaced.actions(), [Action::Copy { replaces:true, .. }]));
 }
 
 #[test]

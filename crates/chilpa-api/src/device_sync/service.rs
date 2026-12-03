@@ -32,6 +32,7 @@ pub struct Status {
     pub updates: usize,
     pub removals: usize,
     pub unchanged: usize,
+    pub duplicate_tracks: usize,
     pub tracks: usize,
     pub remove_unselected: bool,
     pub required: String,
@@ -954,6 +955,7 @@ impl Service {
                         .count();
                     self.status.removals = ready.plan.deletion_count();
                     self.status.unchanged = ready.plan.unchanged_files();
+                    self.status.duplicate_tracks = ready.plan.duplicate_tracks();
                     self.status.required = super::bytes(ready.plan.required_bytes());
                     self.status.tracks = ready.tracks;
                     self.status.metadata_review = ready.plan.is_metadata_review();

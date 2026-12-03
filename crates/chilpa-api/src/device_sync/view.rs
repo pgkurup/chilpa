@@ -103,7 +103,15 @@ impl Service {
         value["review_progress_text"] = json!(if status.total > 0 {
             i18n::t_args("{} of {}", &[&status.completed.to_string(), &status.total.to_string()])
         } else { String::new() });
-        value["label"] = json!(i18n::t(label));
+        value["label"] = json!(match status.phase.as_str() {
+            "done" if status.duplicate_tracks > 0 => i18n::tf(
+                "Sync complete · {} duplicate track replaced", "Sync complete · {} duplicate tracks replaced",
+                status.duplicate_tracks as i64, &[&status.duplicate_tracks.to_string()]),
+            "review" if self.change_count() == 0 && status.duplicate_tracks > 0 => i18n::tf(
+                "Your music is up to date · {} duplicate track resolved", "Your music is up to date · {} duplicate tracks resolved",
+                status.duplicate_tracks as i64, &[&status.duplicate_tracks.to_string()]),
+            _ => i18n::t(label),
+        });
         value["review_note"] = json!(if status.metadata_review {i18n::t("Quick review by size")} else {String::new()});
         value["summary"] = json!(i18n::t_args(
             if status.metadata_review {i18n::mark("{} to copy · {} to update · {} to remove · {} already present")} else {i18n::mark("{} to copy · {} to update · {} to remove · {} unchanged")},

@@ -39,15 +39,42 @@ fn valid_component(text: &str) -> bool {
         && !text.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
 }
 
-/// I reserve room for an identity suffix instead of depending on title uniqueness.
 pub fn component(text: &str) -> String {
+    sanitized_component(text, 120)
+}
+
+pub(crate) fn media_filename(title: &str, extension: &str) -> String {
+    let title = sanitized_component(title, 120 - 1 - extension.len());
+    format!("{title}.{extension}")
+}
+
+fn sanitized_component(text: &str, limit: usize) -> String {
     let mut out = String::new();
     for c in text.chars() {
         let c = if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c };
-        if out.len() + c.len_utf8() > 120 { break; }
+        if out.len() + c.len_utf8() > limit { break; }
         out.push(c);
     }
-    let out = out.trim().trim_end_matches('.');
+    let out = out.trim().trim_end_matches(['.', ' ']);
     if out.is_empty() || out == "." || out == ".." { return "Unknown".into(); }
-    if reserved(out) { format!("_{out}") } else { out.into() }
+    if reserved(out) {
+        let end = out.floor_char_boundary(limit - 1);
+        format!("_{}", out[..end].trim_end_matches(['.', ' ']))
+    } else { out.into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_filename_uses_only_the_portable_title_and_audio_extension() {
+        assert_eq!(media_filename(" Blue in Green ", "mp3"), "Blue in Green.mp3");
+        assert_eq!(media_filename("A: B?", "m4a"), "A_ B_.m4a");
+        assert_eq!(media_filename("...", "flac"), "Unknown.flac");
+        assert_eq!(media_filename("CON", "flac"), "_CON.flac");
+        let name = media_filename(&"界".repeat(80), "flac");
+        assert_eq!(name, format!("{}.flac", "界".repeat(38)));
+        assert!(name.len() <= 120 && RelativePath::new(name).is_ok());
+    }
 }

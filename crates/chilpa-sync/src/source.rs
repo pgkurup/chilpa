@@ -71,10 +71,6 @@ impl Stamp {
         if Self::file(file)? != *self { return Err(conflict("sync source changed during transfer")); }
         self.check(path)
     }
-    pub fn version(&self) -> String {
-        // This names a metadata version, never a content fingerprint.
-        crate::model::hash_text(&serde_json::to_string(self).expect("serializable source metadata"))
-    }
 }
 
 /// I hash the bytes consumed by the transport in the same pass, using its existing buffer.

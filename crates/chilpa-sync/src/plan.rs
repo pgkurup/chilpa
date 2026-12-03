@@ -10,7 +10,7 @@ pub struct ActionInfo { pub key: String, pub kind: AssetKind, pub title: String,
 impl ActionInfo {
     fn of(record: &Managed, path: &RelativePath) -> Self {
         Self { key:record.key.clone(),kind:record.kind,
-            title:if record.title.is_empty() { path.filename().split("--").next().unwrap_or(path.filename()).to_owned() } else { record.title.clone() },
+            title:if record.title.is_empty() { path.filename().to_owned() } else { record.title.clone() },
             artist:record.artist.clone(),album:record.album.clone() }
     }
 }
@@ -28,6 +28,7 @@ pub struct Plan {
     actions: Vec<Action>,
     required_bytes: u64,
     unchanged: usize,
+    duplicate_tracks: usize,
     source_bytes_hashed: u64,
     metadata_review: bool,
     pub(crate) source_guards: Vec<Source>,
@@ -38,6 +39,7 @@ impl Plan {
     pub fn actions(&self) -> &[Action] { &self.actions }
     pub fn required_bytes(&self) -> u64 { self.required_bytes }
     pub fn unchanged_files(&self) -> usize { self.unchanged }
+    pub fn duplicate_tracks(&self) -> usize { self.duplicate_tracks }
     /// Present files in a metadata review have not been cryptographically verified.
     pub fn is_metadata_review(&self) -> bool { self.metadata_review }
     pub fn source_bytes_hashed(&self) -> u64 { self.source_bytes_hashed }
@@ -85,17 +87,23 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
     if inputs.len().saturating_add(playlists.len()) > MAX_ASSETS { return Err(invalid("too many selected sync assets")); }
     let mut source_cache = source_cache::Cache::load(state)?;
     let known = state.files()?;
-    let mut by_key: BTreeMap<&str, Vec<(&RelativePath, &Managed)>> = BTreeMap::new();
-    for (path, record) in &known { if record.kind == AssetKind::Media { by_key.entry(&record.key).or_default().push((path, record)); } }
+    let mut known_by_name = BTreeMap::<String, Vec<&RelativePath>>::new();
+    for (path, record) in &known {
+        if record.kind == AssetKind::Media {
+            known_by_name.entry(path.as_str().to_lowercase()).or_default().push(path);
+        }
+    }
     let mut source_guards = Vec::new();
     let mut desired = BTreeMap::<RelativePath, (Managed, Source)>::new();
-    let mut tracks = BTreeMap::new();
+    let mut tracks = BTreeMap::<&str, String>::new();
+    let mut winners = BTreeMap::new();
+    let mut duplicate_tracks = 0;
     let mut metadata_bytes = 0usize;
     let mut selected_bytes = 0u64;
     for (index, input) in inputs.iter().enumerate() {
         progress(crate::ReviewProgress { stage:"sources", completed:index, total:inputs.len(), current_path:input.source.display().to_string(), selected_bytes });
         cancel.check()?;
-        if input.id.is_empty() || input.id.len() > 4096 || tracks.contains_key(&input.id) {
+        if input.id.is_empty() || input.id.len() > 4096 || tracks.contains_key(input.id.as_str()) {
             return Err(invalid("sync track identities must be unique and nonempty"));
         }
         metadata_bytes = metadata_bytes.saturating_add(input.id.len() + input.source.as_os_str().len()
@@ -105,28 +113,35 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
         if !source.is_file() { return Err(invalid("selected sync source is not a regular file")); }
         let stamp = crate::source::Stamp::read(&source)?;
         selected_bytes = selected_bytes.checked_add(stamp.size).ok_or_else(|| invalid("sync size overflow"))?;
-        let legacy = if by_key.get(input.id.as_str()).is_some_and(|rows| rows.iter().any(|(_, record)| record.source_stamp.is_none())) {
+        let extension = input.source.extension().and_then(|s| s.to_str()).filter(|s| !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .ok_or_else(|| invalid("selected media needs a portable file extension"))?.to_ascii_lowercase();
+        let generated = RelativePath::new(format!("Music/{}/{}/{}", component(&input.artist),
+            component(&input.album), crate::paths::media_filename(&input.title, &extension)))?;
+        let name = generated.as_str().to_lowercase();
+        // Keep the spelling of an already managed path when only its case differs.
+        // This lets the journal replace one path on both case-sensitive and insensitive storage.
+        let path = match known_by_name.get(&name).map(Vec::as_slice) {
+            Some([path]) => (**path).clone(),
+            Some(_) => return Err(conflict("ambiguous managed device paths differ only by case")),
+            _ => generated,
+        };
+        let previous = known.get(&path).filter(|record| record.kind == AssetKind::Media && record.key == input.id);
+        let legacy = if previous.is_some_and(|record| record.source_stamp.is_none()) {
             source_cache.cached(&source)?
         } else { None };
-        let previous = by_key.get(input.id.as_str()).and_then(|records| records.iter().copied().find(|(_, record)|
-            (record.source_stamp.as_ref() == Some(&stamp) || (record.source_stamp.is_none() && legacy.is_some() && record.fingerprint == legacy))
-            && record.title == input.title && record.artist == input.artist && record.album == input.album));
-        let digest = if metadata_review && !input.force_hash { previous.and_then(|(_, record)| record.fingerprint.clone()) }
+        let previous = previous.filter(|record| record.source_stamp.as_ref() == Some(&stamp)
+            || (record.source_stamp.is_none() && legacy.is_some() && record.fingerprint == legacy));
+        let digest = if metadata_review && !input.force_hash { previous.and_then(|record| record.fingerprint.clone()) }
             else { Some(source_cache.fingerprint(&source, cancel, false)?) };
         stamp.check(&source)?;
         let checked = Source::CheckedFile { path:source, stamp:stamp.clone() };
-        let extension = input.source.extension().and_then(|s| s.to_str()).filter(|s| !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .ok_or_else(|| invalid("selected media needs a portable file extension"))?.to_ascii_lowercase();
-        let id = hash_text(&input.id);
-        let version = digest.as_ref().map(|d| d.sha256.clone()).unwrap_or_else(|| format!("m{}", stamp.version()));
-        let generated = RelativePath::new(format!("Music/{}/{}/{:02} - {}--{}-{}.{}", component(&input.artist),
-            component(&input.album), input.track_number, component(&input.title), &id[..16], &version[..16], extension))?;
-        let path = previous.filter(|(_, r)| metadata_review || r.fingerprint == digest).map_or(generated, |(path, _)| path.clone());
-        tracks.insert(input.id.clone(), path.clone());
-        if desired.insert(path, (Managed { fingerprint:digest, source_stamp:Some(stamp), kind:AssetKind::Media, key:input.id.clone(),
-            title:input.title.clone(),artist:input.artist.clone(),album:input.album.clone() }, checked)).is_some() {
-            return Err(conflict("two selected tracks produce the same device path"));
+        tracks.insert(input.id.as_str(), name.clone());
+        if let Some(earlier) = winners.insert(name, path.clone()) {
+            desired.remove(&earlier);
+            duplicate_tracks += 1;
         }
+        desired.insert(path, (Managed { fingerprint:digest, source_stamp:Some(stamp), kind:AssetKind::Media, key:input.id.clone(),
+            title:input.title.clone(),artist:input.artist.clone(),album:input.album.clone() }, checked));
     }
     progress(crate::ReviewProgress { stage:"sources", completed:inputs.len(), total:inputs.len(), current_path:String::new(), selected_bytes });
     let mut playlist_ids = BTreeSet::new();
@@ -136,7 +151,8 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
         if playlist.id.is_empty() || playlist.id.len() > 4096 || !playlist_ids.insert(&playlist.id) { return Err(invalid("sync playlist identities must be unique and nonempty")); }
         let mut bytes = b"#EXTM3U\n".to_vec();
         for id in &playlist.tracks {
-            let path = tracks.get(id).ok_or_else(|| invalid("a playlist member is missing from the resolved sync selection"))?;
+            let path = tracks.get(id.as_str()).and_then(|name| winners.get(name))
+                .ok_or_else(|| invalid("a playlist member is missing from the resolved sync selection"))?;
             if absolute_playlist_paths {
                 bytes.extend_from_slice(b"D:\\Chilpa\\");
                 bytes.extend_from_slice(path.as_str().replace('/', "\\").as_bytes());
@@ -155,10 +171,13 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
         desired.insert(path, (Managed { fingerprint:Some(digest), source_stamp:None, kind:AssetKind::Playlist, key:playlist.id.clone(),
             title:playlist.name.clone(),artist:String::new(),album:String::new() }, Source::Bytes(bytes)));
     }
+    // A naming change is not a request to migrate selected tracks' old copies.
+    let retain_media = |path: &RelativePath, record: &Managed| record.kind == AssetKind::Media
+        && (!remove_unselected || (tracks.contains_key(record.key.as_str()) && legacy_media_name(path, record)));
     // Retained files still belong to this manifest when pruning is disabled.
     // I reject a batch before it can create a manifest that the next run cannot read.
     let retained = desired.iter().map(|(path, (record, _))| (path, record))
-        .chain(known.iter().filter(|(path, record)| !remove_unselected && record.kind == AssetKind::Media && !desired.contains_key(*path)));
+        .chain(known.iter().filter(|(path, record)| retain_media(path, record) && !desired.contains_key(*path)));
     let mut manifest_bytes = 0usize;
     for (index, (path, record)) in retained.enumerate() {
         let growth = record.digest_growth();
@@ -179,7 +198,7 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
         && transport.stat(&RelativePath::new("Music")?)?.is_none();
     let missing_playlists = metadata_review && known.is_empty() && !playlists.is_empty()
         && transport.stat(&RelativePath::new("Playlists")?)?.is_none();
-    let destination_total = desired.len() + known.iter().filter(|(path, r)| !desired.contains_key(*path) && (remove_unselected || r.kind == AssetKind::Playlist)).count();
+    let destination_total = desired.len() + known.iter().filter(|(path, r)| !desired.contains_key(*path) && !retain_media(path, r)).count();
     let mut destination_completed = 0;
     for kind in [AssetKind::Media, AssetKind::Playlist] {
         for (path, (record, source)) in desired.iter().filter(|(_, (r, _))| r.kind == kind) {
@@ -190,7 +209,14 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
             destination_completed += 1;
             let previous = known.get(path).and_then(|r| r.fingerprint.as_ref());
             if actual.is_some() && actual.as_ref() != previous { return Err(conflict(format!("unowned or externally changed file at {path}"))); }
-            if actual.is_some() && actual == record.fingerprint { unchanged += 1; source_guards.push(source.clone()); continue; }
+            // Count an on-device loser only if it wasn't already counted in this selection.
+            if actual.is_some() && known.get(path).is_some_and(|old| old.key != record.key && record.kind == AssetKind::Media
+                && tracks.get(old.key.as_str()) != tracks.get(record.key.as_str())) {
+                duplicate_tracks += 1;
+            }
+            if actual.is_some() && actual == record.fingerprint && known.get(path).is_some_and(|old| old.key == record.key) {
+                unchanged += 1; source_guards.push(source.clone()); continue;
+            }
             required_bytes = required_bytes.checked_add(record.size()).ok_or_else(|| invalid("sync size overflow"))?;
             actions.push(Action::Copy { path:path.clone(), bytes:record.size(), replaces:actual.is_some(),info:ActionInfo::of(record,path) });
             operations.push(Operation { path:path.clone(), previous:actual, desired:Some(record.clone()), source:Some(source.clone()) });
@@ -199,7 +225,7 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
     {
         for (path, record) in known.iter().filter(|(_, r)| r.kind == AssetKind::Playlist)
             .chain(known.iter().filter(|(_, r)| r.kind == AssetKind::Media)) {
-            if desired.contains_key(path) || (!remove_unselected && record.kind == AssetKind::Media) { continue; }
+            if desired.contains_key(path) || retain_media(path, record) { continue; }
             cancel.check()?;
             progress(crate::ReviewProgress { stage:"destination", completed:destination_completed, total:destination_total, current_path:path.to_string(), selected_bytes });
             let actual = destination(transport, path, known.get(path), metadata_review, cancel)?;
@@ -219,8 +245,19 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
     cancel.check()?;
     if !operations.is_empty() && available < required_bytes { return Err(crate::Error::Space { required:required_bytes, available }); }
     if !metadata_review { source_cache.save(state)?; }
-    Ok(Plan { id:crate::token(), target, revision:state.revision()?, operations, actions, required_bytes, unchanged,
+    Ok(Plan { id:crate::token(), target, revision:state.revision()?, operations, actions, required_bytes, unchanged, duplicate_tracks,
         source_bytes_hashed:source_cache.bytes_hashed, metadata_review, source_guards })
+}
+
+fn legacy_media_name(path: &RelativePath, record: &Managed) -> bool {
+    let Some((stem, _)) = path.filename().rsplit_once('.') else { return false };
+    let Some((label, suffix)) = stem.rsplit_once("--") else { return false };
+    let Some((number, _)) = label.split_once(" - ") else { return false };
+    let Some((id, version)) = suffix.split_once('-') else { return false };
+    let hex_version = version.strip_prefix('m').unwrap_or(version);
+    number.len() >= 2 && number.bytes().all(|b| b.is_ascii_digit())
+        && version.len() == 16 && hex_version.bytes().all(|b| b.is_ascii_hexdigit())
+        && id == &hash_text(&record.key)[..16]
 }
 
 fn destination(transport: &mut dyn Transport, path: &RelativePath, known: Option<&Managed>,

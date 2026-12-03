@@ -134,6 +134,13 @@ pub fn synchronize_with_verification(state: &mut State, transport: &mut dyn Tran
         if !matches_metadata(transport, &operation.path, operation.previous.as_ref())? {
             return Err(conflict(format!("device content changed after preview at {}", operation.path)));
         }
+        // Title-only paths can replace older audio even after a metadata-only review.
+        // Check the old bytes before opening the journal so same-size edits are not overwritten.
+        if plan.is_metadata_review() && operation.previous.is_some()
+            && operation.desired.as_ref().is_some_and(|record| record.kind == crate::AssetKind::Media)
+            && transport.fingerprint(&operation.path, cancel)? != operation.previous {
+            return Err(conflict(format!("device content changed before replacement at {}", operation.path)));
+        }
     }
     state.start(&plan.operations)?;
     let pending = state.pending()?;
