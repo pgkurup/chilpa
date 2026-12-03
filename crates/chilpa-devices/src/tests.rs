@@ -33,10 +33,12 @@ fn copies(plan: &Plan) -> Vec<RelativePath> {
 }
 
 #[test]
-fn incremental_sync_preserves_bytes_playlist_order_and_duplicates() {
+fn incremental_sync_preserves_bytes_and_sorts_playlist_filenames_with_duplicates() {
     let mut rig = Rig::new();
-    let a = rig.input("a", b"first file");
-    let b = rig.input("b", b"second file");
+    let mut a = rig.input("a", b"first file");
+    a.artist = "Z Artist".into();
+    let mut b = rig.input("b", b"second file");
+    b.title = "B".into();
     let lists = [playlist(&["b", "a", "b"])];
     let plan = rig.sync(&[a.clone(), b.clone()], &lists, false);
     assert_eq!(rig.state.managed_count().unwrap(), 3);
@@ -44,14 +46,15 @@ fn incremental_sync_preserves_bytes_playlist_order_and_duplicates() {
     let list = files.iter().find(|p| p.as_str().ends_with("m3u8")).unwrap();
     let text = std::fs::read_to_string(rig.root.path().join(list.as_str())).unwrap();
     let entries: Vec<_> = text.lines().skip(1).collect();
-    assert_eq!(entries.len(), 3);
-    assert_eq!(entries[1], "../Music/Artist_ Name/Album_/a.flac");
-    assert_eq!(entries[0], entries[2]);
-    assert_ne!(entries[0], entries[1]);
+    assert_eq!(entries, vec![
+        "../Music/Z Artist/Album_/a.flac",
+        "../Music/Artist_ Name/Album_/B.flac",
+        "../Music/Artist_ Name/Album_/B.flac",
+    ]);
     for entry in &entries { assert!(rig.root.path().join("Playlists").join(entry).is_file()); }
-    assert_eq!(std::fs::read(rig.root.path().join(entries[1].trim_start_matches("../"))).unwrap(), b"first file");
+    assert_eq!(std::fs::read(rig.root.path().join(entries[0].trim_start_matches("../"))).unwrap(), b"first file");
     let revision = rig.state.revision().unwrap();
-    let next = rig.sync(&[a, b], &lists, false);
+    let next = rig.sync(&[a, b], &[playlist(&["a", "b", "b"])], false);
     assert!(next.actions().is_empty());
     assert_eq!(next.unchanged_files(), 3);
     assert_eq!(next.duplicate_tracks(), 0);

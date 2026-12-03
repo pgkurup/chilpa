@@ -216,19 +216,29 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
         progress(crate::ReviewProgress { stage:"playlists", completed:index, total:playlists.len(), current_path:playlist.name.clone(), selected_bytes });
         cancel.check()?;
         if playlist.id.is_empty() || playlist.id.len() > 4096 || !playlist_ids.insert(&playlist.id) { return Err(invalid("sync playlist identities must be unique and nonempty")); }
-        let mut bytes = b"#EXTM3U\n".to_vec();
+        let header = b"#EXTM3U\n";
+        let prefix: &[u8] = if absolute_playlist_paths { b"D:\\Chilpa\\" } else { b"../" };
+        let mut size = header.len();
+        let mut entries = Vec::new();
         for id in &playlist.tracks {
             let path = tracks.get(id.as_str()).and_then(|name| winners.get(name))
                 .ok_or_else(|| invalid("a playlist member is missing from the resolved sync selection"))?;
+            size += prefix.len() + path.as_str().len() + 1;
+            if size > 1024 * 1024 { return Err(invalid("sync playlist exceeds 1 MiB")); }
+            entries.push((path.filename().to_lowercase(), path));
+        }
+        // Sort by the device filename, using the full path only to break ties.
+        entries.sort_unstable();
+        let mut bytes = Vec::with_capacity(size);
+        bytes.extend_from_slice(header);
+        for (_, path) in entries {
+            bytes.extend_from_slice(prefix);
             if absolute_playlist_paths {
-                bytes.extend_from_slice(b"D:\\Chilpa\\");
                 bytes.extend_from_slice(path.as_str().replace('/', "\\").as_bytes());
             } else {
-                bytes.extend_from_slice(b"../");
                 bytes.extend_from_slice(path.as_str().as_bytes());
             }
             bytes.push(b'\n');
-            if bytes.len() > 1024 * 1024 { return Err(invalid("sync playlist exceeds 1 MiB")); }
         }
         metadata_bytes = metadata_bytes.saturating_add(bytes.len() * 2 + playlist.id.len() + playlist.name.len() + 512);
         if metadata_bytes > MAX_METADATA_BYTES { return Err(invalid("sync selection exceeds its metadata budget")); }
