@@ -1,5 +1,6 @@
 crates/target
 target
+/dist/
 
 # I keep local agent instructions outside the public source tree.
 AGENTS.md

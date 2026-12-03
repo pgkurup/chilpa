@@ -1,0 +1,12 @@
+# Only the packaging image needs files from the checkout at build time.
+*
+!packaging/
+packaging/*
+!packaging/linux/
+packaging/linux/*
+!packaging/linux/Containerfile
+!packaging/linux/tools.lock.json
+!scripts/
+scripts/*
+!scripts/fetch-release-tools.py
+!scripts/release_platform.py

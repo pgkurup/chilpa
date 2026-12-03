@@ -1,0 +1,50 @@
+FROM docker.io/library/ubuntu:24.04 AS qml-test
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential ca-certificates clang cmake curl git libclang-dev \
+        libasound2-dev libdbus-1-dev libegl1-mesa-dev libgl1-mesa-dev \
+        libjack-jackd2-dev libpipewire-0.3-dev libpulse-dev libsqlite3-dev libssl-dev \
+        libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 \
+        libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+        libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-shape0 \
+        libxcb-randr0 libxcb-sync1 libxcb-xfixes0 libxcb-glx0 \
+        bubblewrap dbus-daemon fonts-dejavu-core nasm pkg-config python3-venv ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/rust-tools
+RUN curl --fail --silent --show-error --location https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.96.0 \
+    && rm /tmp/rustup-init.sh
+
+RUN python3 -m venv /tmp/qt-installer \
+    && /tmp/qt-installer/bin/python -m pip install --no-cache-dir aqtinstall==3.3.0 \
+    && /tmp/qt-installer/bin/python -m aqt install-qt linux desktop 6.11.2 linux_gcc_64 --outputdir /opt/Qt \
+    && rm -rf /tmp/qt-installer
+
+ENV CARGO_HOME=/root/.cargo \
+    CARGO_TARGET_DIR=/build/target \
+    CARGO_BUILD_JOBS=2 \
+    QT_BIN_DIR=/opt/Qt/6.11.2/gcc_64/bin \
+    QMAKE=/opt/Qt/6.11.2/gcc_64/bin/qmake \
+    CMAKE_PREFIX_PATH=/opt/Qt/6.11.2/gcc_64 \
+    LD_LIBRARY_PATH=/opt/Qt/6.11.2/gcc_64/lib \
+    PKG_CONFIG_PATH=/opt/Qt/6.11.2/gcc_64/lib/pkgconfig \
+    PYTHONDONTWRITEBYTECODE=1
+ENV PATH="/opt/rust-tools/bin:${QT_BIN_DIR}:${PATH}"
+
+RUN git config --system --add safe.directory /workspace
+
+FROM qml-test AS appimage-builder
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        cpio desktop-file-utils file libfuse2t64 patchelf rpm rpm2cpio zsync \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY scripts/fetch-release-tools.py scripts/release_platform.py /tmp/chilpa/scripts/
+COPY packaging/linux/tools.lock.json /tmp/chilpa/packaging/linux/
+RUN python3 /tmp/chilpa/scripts/fetch-release-tools.py --public /opt/chilpa-release-tools \
+    && rm -rf /tmp/chilpa
+
+ENV APPIMAGE_EXTRACT_AND_RUN=1

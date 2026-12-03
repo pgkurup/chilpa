@@ -1,0 +1,34 @@
+services:
+  chilpa-appimage-builder:
+    image: localhost/chilpa-appimage-builder:compose
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: packaging/linux/Containerfile
+      target: appimage-builder
+    working_dir: /workspace
+    command: [sleep, infinity]
+    volumes:
+      - .:/workspace:rw,z
+      - appimage-target:/build/target
+      - appimage-cargo:/root/.cargo
+
+  chilpa-qml-test:
+    image: localhost/chilpa-qml-test:compose
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: packaging/linux/Containerfile
+      target: qml-test
+    working_dir: /workspace
+    command: [sleep, infinity]
+    volumes:
+      - .:/workspace:ro,z
+      - qml-target:/build/target
+      - qml-cargo:/root/.cargo
+
+volumes:
+  appimage-target:
+  appimage-cargo:
+  qml-target:
+  qml-cargo:
