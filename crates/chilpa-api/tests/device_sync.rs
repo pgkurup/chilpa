@@ -745,6 +745,30 @@ fn device_preview_preserves_occurrences_and_confirms_only_managed_removals() {
 }
 
 #[test]
+fn absolute_playlist_paths_are_applied_and_persisted_per_profile() {
+    isolated("absolute_playlist_paths_are_applied_and_persisted_per_profile", || {
+        let fixture = Fixture::new();
+        let mut service = fixture.paired();
+        service.set_absolute_playlist_paths(true).unwrap();
+        assert!(service.absolute_playlist_paths());
+        let token = preview(&mut service);
+        apply(&mut service, &token, false);
+
+        let playlist = find_files(&fixture.card.join("Playlists"), "m3u8")
+            .pop()
+            .unwrap();
+        let text = std::fs::read_to_string(playlist).unwrap();
+        let entries: Vec<_> = text.lines().filter(|line| !line.starts_with('#')).collect();
+        assert_eq!(entries.len(), 3);
+        assert!(entries.iter().all(|entry| entry.starts_with("D:\\Chilpa\\Music\\") && !entry.contains('/')));
+
+        drop(service);
+        let reopened = fixture.service();
+        assert!(reopened.absolute_playlist_paths());
+    });
+}
+
+#[test]
 fn device_missing_music_never_becomes_a_prune_or_a_silent_empty_selection() {
     isolated(
         "device_missing_music_never_becomes_a_prune_or_a_silent_empty_selection",

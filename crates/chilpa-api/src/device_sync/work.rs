@@ -143,6 +143,7 @@ pub(crate) fn add(
         picks: Vec::new(),
         remove_unselected: false,
         conversion: Conversion::Original,
+        absolute_playlist_paths: false,
         revision: 0,
     };
     store.update(|catalog| {
@@ -249,12 +250,13 @@ pub(crate) fn prepare(
         episode_files = super::episodes::resolve(&profile.picks, &mut inputs, cancel)?;
         conversion_files = super::transcode::convert(&mut inputs, conversion, cancel, &mut report)?;
     }
-    let plan = chilpa_sync::prepare_review_with_progress(
+    let plan = chilpa_sync::prepare_review_with_progress_and_absolute_paths(
         &state,
         device.as_mut(),
         &inputs,
         &playlists,
         profile.remove_unselected,
+        profile.absolute_playlist_paths,
         cancel,
         &mut report,
     )

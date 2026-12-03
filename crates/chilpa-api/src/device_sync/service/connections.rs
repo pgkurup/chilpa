@@ -71,7 +71,7 @@ mod tests {
         let store = crate::device_sync::Store { directory:directory.path().join("profiles") };
         let profiles: Vec<_> = [("a", "b", "Player"), ("c", "d", "Reader")].into_iter().map(|(id, target, name)| Profile {
             id:id.repeat(32), target_id:target.repeat(32), name:name.into(), root:Root::Mtp { folder:"Chilpa".into() },
-            picks:vec![], remove_unselected:true, conversion:if id == "a" { Conversion::Aac } else { Conversion::Mp3 }, revision:0,
+            picks:vec![], remove_unselected:true, conversion:if id == "a" { Conversion::Aac } else { Conversion::Mp3 }, absolute_playlist_paths:false, revision:0,
         }).collect();
         store.update(|catalog| { catalog.profiles = profiles.clone(); Ok(()) }).unwrap();
         let mut service = Service::new(directory.path().join("absent-library"), store.directory.clone());
@@ -137,6 +137,7 @@ mod tests {
                 picks: vec![],
                 remove_unselected: false,
                 conversion: Conversion::Original,
+                absolute_playlist_paths: false,
                 revision: 0,
             })
             .collect();
@@ -162,7 +163,7 @@ mod tests {
     fn unchanged_connections_preserve_a_manual_choice_preview_and_recovery_notice() {
         let directory = tempfile::tempdir().unwrap();
         let mut service = Service::new(directory.path().join("absent-library"), directory.path().join("profiles"));
-        service.catalog.profiles.push(Profile { id:"a".repeat(32), target_id:"b".repeat(32), name:"Card".into(), root:Root::Mtp { folder:"Chilpa".into() }, picks:vec![], remove_unselected:false, conversion:Conversion::Original, revision:0 });
+        service.catalog.profiles.push(Profile { id:"a".repeat(32), target_id:"b".repeat(32), name:"Card".into(), root:Root::Mtp { folder:"Chilpa".into() }, picks:vec![], remove_unselected:false, conversion:Conversion::Original, absolute_playlist_paths:false, revision:0 });
         service.status.profile = "a".repeat(32);
         service.status.destination = "other/2".into();
         service.status.phase = "review".into();
@@ -213,7 +214,7 @@ mod tests {
     fn paired_card_follows_its_marker_across_ports_and_ignores_internal_storage() {
         let directory = tempfile::tempdir().unwrap();
         let mut service = Service::new(directory.path().join("absent-library"), directory.path().join("profiles"));
-        let profile = Profile { id:"a".repeat(32), target_id:"b".repeat(32), name:"Card".into(), root:Root::Mtp { folder:"Chilpa".into() }, picks:vec![], remove_unselected:false, conversion:Conversion::Original, revision:0 };
+        let profile = Profile { id:"a".repeat(32), target_id:"b".repeat(32), name:"Card".into(), root:Root::Mtp { folder:"Chilpa".into() }, picks:vec![], remove_unselected:false, conversion:Conversion::Original, absolute_playlist_paths:false, revision:0 };
         service.catalog.profiles.push(profile.clone());
         service.status.profile = profile.id.clone();
         service.status.destination = "old-port/1".into();
@@ -235,7 +236,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut service = Service::new(directory.path().join("absent-library"), directory.path().join("profiles"));
         let profile = "a".repeat(32);
-        service.catalog.profiles.push(Profile { id:profile.clone(), target_id:"b".repeat(32), name:"Card".into(), root:Root::Mtp { folder:"Chilpa".into() }, picks:vec![crate::device_sync::Pick::Playlist { id:"playlist".into(), name:"Evening".into(), key:"local:list".into() }], remove_unselected:false, conversion:Conversion::Original, revision:0 });
+        service.catalog.profiles.push(Profile { id:profile.clone(), target_id:"b".repeat(32), name:"Card".into(), root:Root::Mtp { folder:"Chilpa".into() }, picks:vec![crate::device_sync::Pick::Playlist { id:"playlist".into(), name:"Evening".into(), key:"local:list".into() }], remove_unselected:false, conversion:Conversion::Original, absolute_playlist_paths:false, revision:0 });
         service.status.profile = profile.clone();
         service.destinations = vec![destination("volume:card-reader", &profile)];
         service.align_destination();

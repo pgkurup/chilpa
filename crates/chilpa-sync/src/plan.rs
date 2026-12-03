@@ -48,7 +48,7 @@ impl Plan {
 /// member fails the plan, rather than silently becoming an empty desired collection.
 pub fn prepare(state: &State, transport: &mut dyn Transport, inputs: &[Input], playlists: &[Playlist],
     remove_unselected: bool, cancel: &Cancellation) -> Result<Plan> {
-    prepare_inner(state, transport, inputs, playlists, remove_unselected, cancel, false, &mut |_| ())
+    prepare_inner(state, transport, inputs, playlists, remove_unselected, false, cancel, false, &mut |_| ())
 }
 
 /// I inspect destination metadata for a fast preview. Presence is not integrity verification.
@@ -60,16 +60,23 @@ pub fn prepare_review(state: &State, transport: &mut dyn Transport, inputs: &[In
 
 pub fn prepare_review_with_progress(state: &State, transport: &mut dyn Transport, inputs: &[Input], playlists: &[Playlist],
     remove_unselected: bool, cancel: &Cancellation, progress: &mut (dyn FnMut(crate::ReviewProgress) + Send)) -> Result<Plan> {
+    prepare_review_with_progress_and_absolute_paths(state, transport, inputs, playlists, remove_unselected, false, cancel, progress)
+}
+
+pub fn prepare_review_with_progress_and_absolute_paths(state: &State, transport: &mut dyn Transport,
+    inputs: &[Input], playlists: &[Playlist], remove_unselected: bool, absolute_playlist_paths: bool,
+    cancel: &Cancellation, progress: &mut (dyn FnMut(crate::ReviewProgress) + Send)) -> Result<Plan> {
     transport.set_cancellation(cancel);
     // The review snapshot is scoped to this call and never reaches execution or recovery.
     transport.begin_review();
-    let result = prepare_inner(state, transport, inputs, playlists, remove_unselected, cancel, true, progress);
+    let result = prepare_inner(state, transport, inputs, playlists, remove_unselected, absolute_playlist_paths, cancel, true, progress);
     transport.end_review();
     result
 }
 
 fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input], playlists: &[Playlist],
-    remove_unselected: bool, cancel: &Cancellation, metadata_review: bool, progress: &mut (dyn FnMut(crate::ReviewProgress) + Send)) -> Result<Plan> {
+    remove_unselected: bool, absolute_playlist_paths: bool, cancel: &Cancellation, metadata_review: bool,
+    progress: &mut (dyn FnMut(crate::ReviewProgress) + Send)) -> Result<Plan> {
     transport.set_cancellation(cancel);
     cancel.check()?;
     if state.interrupted()? { return Err(conflict("recover the interrupted sync before planning")); }
@@ -130,8 +137,13 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
         let mut bytes = b"#EXTM3U\n".to_vec();
         for id in &playlist.tracks {
             let path = tracks.get(id).ok_or_else(|| invalid("a playlist member is missing from the resolved sync selection"))?;
-            bytes.extend_from_slice(b"../");
-            bytes.extend_from_slice(path.as_str().as_bytes());
+            if absolute_playlist_paths {
+                bytes.extend_from_slice(b"D:\\Chilpa\\");
+                bytes.extend_from_slice(path.as_str().replace('/', "\\").as_bytes());
+            } else {
+                bytes.extend_from_slice(b"../");
+                bytes.extend_from_slice(path.as_str().as_bytes());
+            }
             bytes.push(b'\n');
             if bytes.len() > 1024 * 1024 { return Err(invalid("sync playlist exceeds 1 MiB")); }
         }

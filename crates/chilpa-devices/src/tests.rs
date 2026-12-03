@@ -57,6 +57,43 @@ fn incremental_sync_preserves_bytes_playlist_order_and_duplicates() {
 }
 
 #[test]
+fn absolute_playlist_paths_use_the_fixed_windows_drive_prefix() {
+    let mut rig = Rig::new();
+    let a = rig.input("a", b"first file");
+    let plan = chilpa_sync::prepare_review_with_progress_and_absolute_paths(
+        &rig.state,
+        &mut rig.device,
+        &[a],
+        &[playlist(&["a"])],
+        false,
+        true,
+        &Cancellation::default(),
+        &mut |_| (),
+    )
+    .unwrap();
+    synchronize(
+        &mut rig.state,
+        &mut rig.device,
+        &plan,
+        plan.id(),
+        false,
+        &Cancellation::default(),
+        &mut |_| (),
+    )
+    .unwrap();
+    let playlist_path = copies(&plan)
+        .into_iter()
+        .find(|path| path.as_str().ends_with(".m3u8"))
+        .unwrap();
+    let contents = std::fs::read_to_string(rig.root.path().join(playlist_path.as_str())).unwrap();
+    let entry = contents.lines().nth(1).unwrap();
+    assert!(entry.starts_with("D:\\Chilpa\\Music\\"));
+    assert!(!entry.contains('/'));
+    let stored_path = entry.strip_prefix("D:\\Chilpa\\").unwrap().replace('\\', "/");
+    assert!(rig.root.path().join(stored_path).is_file());
+}
+
+#[test]
 fn retaining_previous_selections_cannot_make_the_manifest_unreadable() {
     let mut rig = Rig::new();
     let mut first = rig.input("first", b"first file");

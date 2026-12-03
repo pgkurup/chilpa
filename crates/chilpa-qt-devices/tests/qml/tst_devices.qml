@@ -20,6 +20,7 @@ TestCase {
         DeviceSync.data = {has_profiles:true,profile_folder:"Chilpa",storage_detail:"40 GiB available of 64 GiB",profile_names:["Player SD"],profile_values:["profile"],destination_names:["Player · Memory card"],destination_values:["storage"],destination_enabled:[true],destination_details:["40 GiB available"],options:selections(80),selected:"1 selection",can_review:true,change_count:3,page_count:2}
         DeviceSync.lastAction = []
         DeviceSync.conversionFormat = "original"
+        DeviceSync.absolutePlaylistPaths = false
         DeviceSync.music = ({})
         ThemeModel.palette = {"surface.window":"#1b1e20","surface.pane":"#1b1e20","surface.panel":"#232629","surface.raised":"#31363b","text.primary":"#fcfcfc","text.secondary":"#a1a9b1","text.tertiary":"#6e767e","stroke.hairline":"#34373a","fill.field":"#2b2e30","state.selected":"#34373a","state.stripe":"#212426","row.selected":"#3d2225","accent":"#d8323a","text.onAccent":"#ffffff","status.negative":"#e5606d"}
         ThemeModel.rev++
@@ -172,6 +173,17 @@ TestCase {
         format.picked("mp3")
         compare(DeviceSync.lastAction,["conversion","mp3"])
         compare(format.value,"mp3")
+    }
+    function test_absolute_playlist_path_option_is_forwarded_to_the_sync_backend() {
+        const option = child("deviceAbsolutePlaylistPaths")
+        verify(option.visible)
+        compare(option.checked,false)
+        click("deviceAbsolutePlaylistPaths")
+        compare(DeviceSync.lastAction,["absolutePlaylistPaths",true])
+        compare(option.checked,true)
+        click("deviceAbsolutePlaylistPaths")
+        compare(DeviceSync.lastAction,["absolutePlaylistPaths",false])
+        compare(option.checked,false)
     }
     function test_copy_verification_defaults_off_and_resets_for_a_new_review() {
         DeviceSync.setStatus({phase:"review",plan:"first",copies:2,updates:0,removals:0})

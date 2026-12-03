@@ -130,6 +130,16 @@ Item {
             }
         }
         CircleCheck {
+            objectName: "deviceAbsolutePlaylistPaths"
+            visible: !screen.setup && !screen.recorded && screen.document.has_profiles === true
+            width: parent.width
+            text: I18n.tr("Use absolute D:\\Chilpa\\ paths in playlists", I18n.rev)
+            Accessible.description: I18n.tr("Playlist entries will start with D:\\Chilpa\\Music\\.", I18n.rev)
+            checked: screen.backend.absolutePlaylistPaths === true
+            enabled: !screen.backend.busy
+            onClicked: screen.backend.selectAbsolutePlaylistPaths(!screen.backend.absolutePlaylistPaths)
+        }
+        CircleCheck {
             id: pruning
             objectName: "deviceRemoveUnselected"
             visible: !screen.setup && !screen.reviewing && !screen.recorded && !screen.music.source && screen.document.has_profiles === true

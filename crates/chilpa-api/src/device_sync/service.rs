@@ -158,6 +158,9 @@ impl Service {
     pub fn conversion(&self) -> Conversion {
         self.conversion
     }
+    pub fn absolute_playlist_paths(&self) -> bool {
+        self.profile().is_some_and(|profile| profile.absolute_playlist_paths)
+    }
     pub fn profiles(&self) -> &[Profile] {
         &self.catalog.profiles
     }
@@ -572,6 +575,34 @@ impl Service {
         self.replace_profile(profile);
         if conversion != self.conversion || persisted_change {
             self.conversion = conversion;
+            self.invalidate();
+            self.revision += 1;
+        }
+        Ok(())
+    }
+    pub fn set_absolute_playlist_paths(&mut self, enabled: bool) -> Result<(), UiError> {
+        self.idle()?;
+        let id = self.status.profile.clone();
+        let (profile, persisted_change) = self.store.update(|catalog| {
+            let profile = catalog
+                .profiles
+                .iter_mut()
+                .find(|profile| profile.id == id)
+                .ok_or_else(|| failure(chilpa_i18n::mark("Choose a saved device profile."), ""))?;
+            if profile.absolute_playlist_paths == enabled {
+                return Ok((profile.clone(), false));
+            }
+            profile.absolute_playlist_paths = enabled;
+            profile.revision = profile.revision.checked_add(1).ok_or_else(|| {
+                failure(
+                    chilpa_i18n::mark("The device profile revision is invalid."),
+                    "",
+                )
+            })?;
+            Ok((profile.clone(), true))
+        })?;
+        self.replace_profile(profile);
+        if persisted_change {
             self.invalidate();
             self.revision += 1;
         }
@@ -1023,6 +1054,7 @@ mod tests {
                 picks: vec![],
                 remove_unselected: false,
                 conversion: Conversion::Original,
+                absolute_playlist_paths: false,
                 revision: 0,
             },
             Profile {
@@ -1035,6 +1067,7 @@ mod tests {
                 picks: vec![],
                 remove_unselected: false,
                 conversion: Conversion::Mp3,
+                absolute_playlist_paths: false,
                 revision: 0,
             },
         ];
@@ -1052,20 +1085,27 @@ mod tests {
 
         service.set_conversion("aac").unwrap();
         assert_eq!(service.conversion(), Conversion::Aac);
+        service.set_absolute_playlist_paths(true).unwrap();
+        assert!(service.absolute_playlist_paths());
         let saved = store.read().unwrap();
         assert_eq!(saved.profiles[0].conversion, Conversion::Aac);
+        assert!(saved.profiles[0].absolute_playlist_paths);
         assert_eq!(saved.profiles[1].conversion, Conversion::Mp3);
+        assert!(!saved.profiles[1].absolute_playlist_paths);
 
         service.select_profile(&profiles[1].id).unwrap();
         assert_eq!(service.conversion(), Conversion::Mp3);
+        assert!(!service.absolute_playlist_paths());
         service.select_profile(&profiles[0].id).unwrap();
         assert_eq!(service.conversion(), Conversion::Aac);
+        assert!(service.absolute_playlist_paths());
 
         let mut reopened = Service::new(directory.path().join("library"), store.directory.clone());
         reopened.catalog = store.read().unwrap();
         reopened.status.profile = profiles[0].id.clone();
         reopened.align_options();
         assert_eq!(reopened.conversion(), Conversion::Aac);
+        assert!(reopened.absolute_playlist_paths());
     }
 
     #[test]

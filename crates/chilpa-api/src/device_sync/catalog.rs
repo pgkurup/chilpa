@@ -60,6 +60,8 @@ pub struct Profile {
     pub remove_unselected: bool,
     #[serde(default)]
     pub conversion: super::Conversion,
+    #[serde(default)]
+    pub absolute_playlist_paths: bool,
     pub revision: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,6 +337,7 @@ mod tests {
                 "root": { "kind": "mtp", "folder": "Chilpa" },
                 "picks": [],
                 "remove_unselected": false,
+                "absolute_playlist_paths": false,
                 "revision": 0
             }]
         });
@@ -344,5 +347,6 @@ mod tests {
             catalog.profiles[0].conversion,
             super::super::Conversion::Original
         );
+        assert!(!catalog.profiles[0].absolute_playlist_paths);
     }
 }
