@@ -185,13 +185,14 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
             None => input.source.extension().and_then(|s| s.to_str()),
         }.filter(|s| !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
             .ok_or_else(|| invalid("selected media needs a portable file extension"))?.to_ascii_lowercase();
+        let album_folder = input.album.trim_end().strip_suffix(" (Original Motion Picture Soundtrack)")
+            .unwrap_or(&input.album);
         let generated = RelativePath::new(format!("Music/{}/{}/{}", component(&input.artist),
-            component(&input.album), crate::paths::media_filename(&input.title, &extension)?))?;
+            component(album_folder), crate::paths::media_filename(&input.title, &extension)))?;
         let name = generated.as_str().to_lowercase();
         // Keep the spelling of an already managed path when only its case differs.
         // This lets the journal replace one path on both case-sensitive and insensitive storage.
         let path = match known_by_name.get(&name).map(Vec::as_slice) {
-            Some([path]) if path.filename().chars().count() > crate::paths::MEDIA_FILENAME_LIMIT => generated,
             Some([path]) => (**path).clone(),
             Some(_) => return Err(conflict("ambiguous managed device paths differ only by case")),
             _ => generated,
@@ -343,11 +344,7 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
 
 fn previous_media_name(path: &RelativePath, record: &Managed) -> bool {
     let filename = path.filename();
-    let Some((stem, extension)) = filename.rsplit_once('.') else { return false };
-    if filename.chars().count() > crate::paths::MEDIA_FILENAME_LIMIT && extension.len() <= 16
-        && filename.to_lowercase() == crate::paths::previous_media_filename(&record.title, extension).to_lowercase() {
-        return true;
-    }
+    let Some((stem, _)) = filename.rsplit_once('.') else { return false };
     let Some((label, suffix)) = stem.rsplit_once("--") else { return false };
     let Some((number, _)) = label.split_once(" - ") else { return false };
     let Some((id, version)) = suffix.split_once('-') else { return false };

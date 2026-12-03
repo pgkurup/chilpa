@@ -757,13 +757,13 @@ fn device_sync_completion_counts_duplicate_titles_and_playlists_use_the_winner()
         assert_eq!(status["duplicate_tracks"], 1);
         assert_eq!(status["label"], chilpa_i18n::tf("Sync complete · {} duplicate track replaced",
             "Sync complete · {} duplicate tracks replaced", 1, &["1"]));
-        let path = fixture.card.join("Music/Artist/Unknown/Shared Tit.flac");
+        let path = fixture.card.join("Music/Artist/Unknown/Shared Title.flac");
         assert_eq!(find_files(&fixture.card.join("Music"), "flac"), vec![path.clone()]);
         assert_eq!(std::fs::read(&path).unwrap(), std::fs::read(&fixture.second).unwrap());
         let list = find_files(&fixture.card.join("Playlists"), "m3u8").pop().unwrap();
         let text = std::fs::read_to_string(&list).unwrap();
         let entries: Vec<_> = text.lines().skip(1).collect();
-        assert_eq!(entries, vec!["../Music/Artist/Unknown/Shared Tit.flac"; 3]);
+        assert_eq!(entries, vec!["../Music/Artist/Unknown/Shared Title.flac"; 3]);
         assert!(entries.iter().all(|entry| list.parent().unwrap().join(entry).is_file()));
     });
 }

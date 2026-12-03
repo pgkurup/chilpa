@@ -62,6 +62,50 @@ fn incremental_sync_preserves_bytes_and_sorts_playlist_filenames_with_duplicates
 }
 
 #[test]
+fn soundtrack_suffix_is_removed_only_from_the_device_album_folder() {
+    let mut rig = Rig::new();
+    let mut soundtrack = rig.input("Theme", b"soundtrack audio");
+    soundtrack.album = "Film (Original Motion Picture Soundtrack)".into();
+    let mut ordinary = rig.input("Song", b"other audio");
+    ordinary.album = "Other Album (Deluxe)".into();
+    let soundtrack_path = "Music/Artist_ Name/Film/Theme.flac";
+    let ordinary_path = "Music/Artist_ Name/Other Album (Deluxe)/Song.flac";
+
+    let plan = rig.sync(&[soundtrack.clone(), ordinary], &[playlist(&["Theme", "Song"])], false);
+    assert!(plan.actions().iter().any(|action| matches!(action,
+        Action::Copy { path, info, .. } if path.as_str() == soundtrack_path && info.album == soundtrack.album)));
+    assert_eq!(std::fs::read(rig.root.path().join(soundtrack_path)).unwrap(), b"soundtrack audio");
+    assert!(rig.root.path().join(ordinary_path).is_file());
+    assert!(!rig.root.path().join("Music/Artist_ Name").join(&soundtrack.album).exists());
+    let list = copies(&plan).into_iter().find(|path| path.as_str().ends_with(".m3u8")).unwrap();
+    let text = std::fs::read_to_string(rig.root.path().join(list.as_str())).unwrap();
+    assert_eq!(text, format!("#EXTM3U\n../{ordinary_path}\n../{soundtrack_path}\n"));
+}
+
+#[test]
+fn sync_preserves_long_folder_names_and_track_titles() {
+    let mut rig = Rig::new();
+    let mut track = rig.input("Song", b"audio");
+    track.artist = "12345678901234567890".into();
+    track.album = "界".repeat(20);
+    track.title = "A Longer Song Title".into();
+    let lists = [playlist(&["Song"])];
+    let plan = rig.sync(&[track.clone()], &lists, false);
+    let files = copies(&plan);
+    let expected = format!("Music/{}/{}/A Longer Song Title.flac", track.artist, track.album);
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].as_str(), expected);
+    for path in &files {
+        assert!(rig.root.path().join(path.as_str()).is_file());
+    }
+    assert!(matches!(&plan.actions()[0], Action::Copy { info, .. }
+        if info.artist == track.artist && info.album == track.album));
+    assert_eq!(std::fs::read_to_string(rig.root.path().join(files[1].as_str())).unwrap(),
+        format!("#EXTM3U\n../{expected}\n"));
+    assert!(rig.sync(&[track], &lists, false).actions().is_empty());
+}
+
+#[test]
 fn title_collisions_keep_only_the_last_audio_and_use_its_path_in_playlists() {
     for absolute in [false, true] {
         let mut rig = Rig::new();
@@ -79,15 +123,15 @@ fn title_collisions_keep_only_the_last_audio_and_use_its_path_in_playlists() {
         assert_eq!(plan.duplicate_tracks(), 2);
         let files = copies(&plan);
         assert_eq!(files.len(), 2);
-        assert_eq!(files[0].as_str(), "Music/Artist_ Name/Album_/shared_ ti.flac");
+        assert_eq!(files[0].as_str(), "Music/Artist_ Name/Album_/shared_ title.flac");
         synchronize(&mut rig.state, &mut rig.device, &plan, plan.id(), false, &cancel, &mut |_| ()).unwrap();
         let media = rig.root.path().join(files[0].as_str());
         assert_eq!(std::fs::read(&media).unwrap(), b"last song");
         assert_eq!(std::fs::read_dir(media.parent().unwrap()).unwrap().count(), 1);
         let text = std::fs::read_to_string(rig.root.path().join(files[1].as_str())).unwrap();
         let entries: Vec<_> = text.lines().skip(1).collect();
-        let expected = if absolute { r"D:\Chilpa\Music\Artist_ Name\Album_\shared_ ti.flac" }
-            else { "../Music/Artist_ Name/Album_/shared_ ti.flac" };
+        let expected = if absolute { r"D:\Chilpa\Music\Artist_ Name\Album_\shared_ title.flac" }
+            else { "../Music/Artist_ Name/Album_/shared_ title.flac" };
         assert_eq!(entries, vec![expected; 4]);
         for entry in entries {
             let path = if absolute { rig.root.path().join(entry.strip_prefix(r"D:\Chilpa\").unwrap().replace('\\', "/")) }
