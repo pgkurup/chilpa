@@ -6,6 +6,17 @@ use crate::{component, conflict, invalid, model::{fingerprint, hash_text, Source
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+const PLAYLIST_PART_SIZE: usize = 500;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReviewOptions {
+    pub remove_unselected: bool,
+    pub absolute_playlist_paths: bool,
+    pub flat_music: bool,
+    pub split_playlists: bool,
+    pub conversion: Option<&'static str>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ActionInfo { pub key: String, pub kind: AssetKind, pub title: String, pub artist: String, pub album: String }
 impl ActionInfo {
@@ -104,7 +115,7 @@ pub(crate) fn encoded_source(path: PathBuf, extension: &str, cancel: &Cancellati
 /// member fails the plan, rather than silently becoming an empty desired collection.
 pub fn prepare(state: &State, transport: &mut dyn Transport, inputs: &[Input], playlists: &[Playlist],
     remove_unselected: bool, cancel: &Cancellation) -> Result<Plan> {
-    prepare_inner(state, transport, inputs, playlists, remove_unselected, false, None, cancel, false, &mut |_| ())
+    prepare_inner(state, transport, inputs, playlists, ReviewOptions { remove_unselected, ..Default::default() }, cancel, false, &mut |_| ())
 }
 
 /// I inspect destination metadata for a fast preview. Presence is not integrity verification.
@@ -122,30 +133,35 @@ pub fn prepare_review_with_progress(state: &State, transport: &mut dyn Transport
 pub fn prepare_review_with_progress_and_absolute_paths(state: &State, transport: &mut dyn Transport,
     inputs: &[Input], playlists: &[Playlist], remove_unselected: bool, absolute_playlist_paths: bool,
     cancel: &Cancellation, progress: &mut (dyn FnMut(crate::ReviewProgress) + Send)) -> Result<Plan> {
-    prepare_review_impl(state, transport, inputs, playlists, remove_unselected, absolute_playlist_paths, None, cancel, progress)
+    prepare_review_with_options(state, transport, inputs, playlists,
+        ReviewOptions { remove_unselected, absolute_playlist_paths, ..Default::default() }, cancel, progress)
 }
 
 pub fn prepare_conversion_review(state: &State, transport: &mut dyn Transport,
     inputs: &[Input], playlists: &[Playlist], remove_unselected: bool, absolute_playlist_paths: bool,
     extension: &'static str, cancel: &Cancellation, progress: &mut (dyn FnMut(crate::ReviewProgress) + Send)) -> Result<Plan> {
-    if !matches!(extension, "mp3" | "m4a") { return Err(invalid("unsupported sync conversion format")); }
-    prepare_review_impl(state, transport, inputs, playlists, remove_unselected, absolute_playlist_paths, Some(extension), cancel, progress)
+    prepare_review_with_options(state, transport, inputs, playlists,
+        ReviewOptions { remove_unselected, absolute_playlist_paths, conversion: Some(extension), ..Default::default() }, cancel, progress)
 }
 
-fn prepare_review_impl(state: &State, transport: &mut dyn Transport, inputs: &[Input], playlists: &[Playlist],
-    remove_unselected: bool, absolute_playlist_paths: bool, conversion: Option<&'static str>, cancel: &Cancellation,
+pub fn prepare_review_with_options(state: &State, transport: &mut dyn Transport, inputs: &[Input], playlists: &[Playlist],
+    options: ReviewOptions, cancel: &Cancellation,
     progress: &mut (dyn FnMut(crate::ReviewProgress) + Send)) -> Result<Plan> {
+    if options.conversion.is_some_and(|extension| !matches!(extension, "mp3" | "m4a")) {
+        return Err(invalid("unsupported sync conversion format"));
+    }
     transport.set_cancellation(cancel);
     // The review snapshot is scoped to this call and never reaches execution or recovery.
     transport.begin_review();
-    let result = prepare_inner(state, transport, inputs, playlists, remove_unselected, absolute_playlist_paths, conversion, cancel, true, progress);
+    let result = prepare_inner(state, transport, inputs, playlists, options, cancel, true, progress);
     transport.end_review();
     result
 }
 
 fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input], playlists: &[Playlist],
-    remove_unselected: bool, absolute_playlist_paths: bool, conversion: Option<&'static str>, cancel: &Cancellation, metadata_review: bool,
+    options: ReviewOptions, cancel: &Cancellation, metadata_review: bool,
     progress: &mut (dyn FnMut(crate::ReviewProgress) + Send)) -> Result<Plan> {
+    let ReviewOptions { remove_unselected, absolute_playlist_paths, flat_music, split_playlists, conversion } = options;
     transport.set_cancellation(cancel);
     cancel.check()?;
     if state.interrupted()? { return Err(conflict("recover the interrupted sync before planning")); }
@@ -174,7 +190,8 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
             return Err(invalid("sync track identities must be unique and nonempty"));
         }
         metadata_bytes = metadata_bytes.saturating_add(input.id.len() + input.source.as_os_str().len()
-            + input.artist.len() + input.album.len() + input.title.len() + 512);
+            + input.artist.len() + input.album.len() + input.title.len()
+            + input.date.as_ref().map_or(0, String::len) + input.genre.as_ref().map_or(0, String::len) + 512);
         if metadata_bytes > MAX_METADATA_BYTES { return Err(invalid("sync selection exceeds its metadata budget")); }
         let source = input.source.canonicalize()?;
         if !source.is_file() { return Err(invalid("selected sync source is not a regular file")); }
@@ -185,10 +202,14 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
             None => input.source.extension().and_then(|s| s.to_str()),
         }.filter(|s| !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
             .ok_or_else(|| invalid("selected media needs a portable file extension"))?.to_ascii_lowercase();
-        let album_folder = input.album.trim_end().strip_suffix(" (Original Motion Picture Soundtrack)")
-            .unwrap_or(&input.album);
-        let generated = RelativePath::new(format!("Music/{}/{}/{}", component(&input.artist),
-            component(album_folder), crate::paths::media_filename(&input.title, &extension)))?;
+        let filename = crate::paths::media_filename(&input.title, &extension);
+        let generated = if flat_music {
+            RelativePath::new(format!("Music/{filename}"))?
+        } else {
+            let album_folder = input.album.trim_end().strip_suffix(" (Original Motion Picture Soundtrack)")
+                .unwrap_or(&input.album);
+            RelativePath::new(format!("Music/{}/{}/{filename}", component(&input.artist), component(album_folder)))?
+        };
         let name = generated.as_str().to_lowercase();
         // Keep the spelling of an already managed path when only its case differs.
         // This lets the journal replace one path on both case-sensitive and insensitive storage.
@@ -198,7 +219,14 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
             _ => generated,
         };
         // Bump the recipe version if the encoder settings or tag-writing rules change.
-        let conversion_key = conversion.map(|extension| format!("{extension}:v1:{}", input.track_number));
+        let conversion_key = conversion.map(|format| {
+            if extension == "m4a" {
+                let tags = serde_json::json!([input.date.as_deref(), input.genre.as_deref()]);
+                format!("{extension}:v2:{}:{}", input.track_number, hash_text(&tags.to_string()))
+            } else {
+                format!("{format}:v1:{}", input.track_number)
+            }
+        });
         let previous = known.get(&path).filter(|record| record.kind == AssetKind::Media && record.key == input.id
             && record.conversion_key == conversion_key && (conversion.is_none()
                 || (record.title == input.title && record.artist == input.artist && record.album == input.album)));
@@ -227,35 +255,63 @@ fn prepare_inner(state: &State, transport: &mut dyn Transport, inputs: &[Input],
         if playlist.id.is_empty() || playlist.id.len() > 4096 || !playlist_ids.insert(&playlist.id) { return Err(invalid("sync playlist identities must be unique and nonempty")); }
         let header = b"#EXTM3U\n";
         let prefix: &[u8] = if absolute_playlist_paths { b"D:\\Chilpa\\" } else { b"../" };
-        let mut size = header.len();
+        let part_size = if split_playlists { PLAYLIST_PART_SIZE } else { playlist.tracks.len().max(1) };
+        let part_count = playlist.tracks.len().div_ceil(part_size).max(1);
+        if desired.len().saturating_add(part_count) > MAX_ASSETS {
+            return Err(invalid("too many selected sync assets"));
+        }
         let mut entries = Vec::new();
-        for id in &playlist.tracks {
-            let path = tracks.get(id.as_str()).and_then(|name| winners.get(name))
+        let mut entry_bytes = 0usize;
+        for key in &playlist.tracks {
+            cancel.check()?;
+            let path = tracks.get(key.as_str()).and_then(|name| winners.get(name))
                 .ok_or_else(|| invalid("a playlist member is missing from the resolved sync selection"))?;
-            size += prefix.len() + path.as_str().len() + 1;
-            if size > 1024 * 1024 { return Err(invalid("sync playlist exceeds 1 MiB")); }
-            entries.push((path.filename().to_lowercase(), path));
-        }
-        // Sort by the device filename, using the full path only to break ties.
-        entries.sort_unstable();
-        let mut bytes = Vec::with_capacity(size);
-        bytes.extend_from_slice(header);
-        for (_, path) in entries {
-            bytes.extend_from_slice(prefix);
-            if absolute_playlist_paths {
-                bytes.extend_from_slice(path.as_str().replace('/', "\\").as_bytes());
-            } else {
-                bytes.extend_from_slice(path.as_str().as_bytes());
+            let size = prefix.len() + path.as_str().len() + 1;
+            entry_bytes = entry_bytes.saturating_add(size);
+            if !split_playlists && header.len() + entry_bytes > 1024 * 1024 {
+                return Err(invalid("sync playlist exceeds 1 MiB"));
             }
-            bytes.push(b'\n');
+            if metadata_bytes.saturating_add(entry_bytes.saturating_mul(2)) > MAX_METADATA_BYTES {
+                return Err(invalid("sync selection exceeds its metadata budget"));
+            }
+            entries.push((path.filename().to_lowercase(), path, size));
         }
-        metadata_bytes = metadata_bytes.saturating_add(bytes.len() * 2 + playlist.id.len() + playlist.name.len() + 512);
-        if metadata_bytes > MAX_METADATA_BYTES { return Err(invalid("sync selection exceeds its metadata budget")); }
+        // Sort the full playlist by device filename before dividing it into parts.
+        // The full path breaks ties when different folders contain the same filename.
+        entries.sort_unstable();
         let id = hash_text(&playlist.id);
-        let path = RelativePath::new(format!("Playlists/{}--{}.m3u8", component(&playlist.name), &id[..16]))?;
-        let digest = fingerprint(&mut bytes.as_slice(), cancel)?;
-        desired.insert(path, (Managed { fingerprint:Some(digest), source_stamp:None, conversion_key:None, kind:AssetKind::Playlist, key:playlist.id.clone(),
-            title:playlist.name.clone(),artist:String::new(),album:String::new() }, Source::Bytes(bytes)));
+        let name = component(&playlist.name);
+        // An empty playlist still produces its existing header-only file.
+        for part in 0..part_count {
+            cancel.check()?;
+            let start = part * part_size;
+            let end = start.saturating_add(part_size).min(entries.len());
+            let part_entries = &entries[start..end];
+            let size = header.len() + part_entries.iter().map(|(_, _, size)| *size).sum::<usize>();
+            if size > 1024 * 1024 { return Err(invalid("sync playlist exceeds 1 MiB")); }
+            let mut bytes = Vec::with_capacity(size);
+            bytes.extend_from_slice(header);
+            for (_, path, _) in part_entries {
+                cancel.check()?;
+                bytes.extend_from_slice(prefix);
+                if absolute_playlist_paths {
+                    bytes.extend_from_slice(path.as_str().replace('/', "\\").as_bytes());
+                } else {
+                    bytes.extend_from_slice(path.as_str().as_bytes());
+                }
+                bytes.push(b'\n');
+            }
+            let (suffix, title) = if part == 0 { (String::new(), playlist.name.clone()) }
+                else { let suffix = format!("_{}", part + 1); let title = format!("{}{suffix}", playlist.name); (suffix, title) };
+            metadata_bytes = metadata_bytes.saturating_add(bytes.len() * 2 + playlist.id.len() + title.len() + 512);
+            if metadata_bytes > MAX_METADATA_BYTES { return Err(invalid("sync selection exceeds its metadata budget")); }
+            let path = RelativePath::new(format!("Playlists/{name}--{}{suffix}.m3u8", &id[..16]))?;
+            let digest = fingerprint(&mut bytes.as_slice(), cancel)?;
+            if desired.insert(path, (Managed { fingerprint:Some(digest), source_stamp:None, conversion_key:None, kind:AssetKind::Playlist, key:playlist.id.clone(),
+                title,artist:String::new(),album:String::new() }, Source::Bytes(bytes))).is_some() {
+                return Err(conflict("distinct playlists resolve to the same device path"));
+            }
+        }
     }
     // A naming change is not a request to migrate selected tracks' old copies.
     let retain_media = |path: &RelativePath, record: &Managed| record.kind == AssetKind::Media

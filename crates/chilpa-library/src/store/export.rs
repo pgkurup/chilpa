@@ -13,6 +13,8 @@ pub struct ExportTrack {
     pub number: u32,
     pub disc: u32,
     pub available: bool,
+    pub date: Option<String>,
+    pub genre: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub struct ExportPlaylist {
@@ -28,7 +30,12 @@ impl Library {
             let marks = vec!["?"; chunk.len()].join(",");
             let mut statement = self.db.prepare(&format!("SELECT t.id,s.provider,s.instance,t.external_id,t.title,
                 coalesce(nullif(a.album_artist,''),t.artist),coalesce(a.title,''),coalesce(t.track_number,0),
-                coalesce(t.disc_number,0),t.present AND coalesce(r.reachable,1)
+                coalesce(t.disc_number,0),t.present AND coalesce(r.reachable,1),
+                coalesce(nullif(trim(t.release_date),''), cast(coalesce(nullif(t.release_year,0),nullif(a.year,0)) AS TEXT)),
+                (SELECT group_concat(name, '; ') FROM (
+                    SELECT g.name FROM track_genres tg JOIN genres g ON g.id=tg.genre_id
+                    WHERE tg.track_id=t.id ORDER BY g.name COLLATE NOCASE, g.name
+                ))
                 FROM tracks t JOIN sources s ON s.id=t.source_id LEFT JOIN albums a ON a.id=t.album_id
                 LEFT JOIN scanned_files f ON f.path=t.external_id LEFT JOIN roots r ON r.id=f.root_id
                 WHERE t.id IN ({marks})"))?;
@@ -48,6 +55,8 @@ impl Library {
                     number: r.get::<_, i64>(7)? as u32,
                     disc: r.get::<_, i64>(8)? as u32,
                     available: r.get::<_, bool>(9)?,
+                    date: r.get(10)?,
+                    genre: r.get(11)?,
                 })
             })? {
                 let row = row?;

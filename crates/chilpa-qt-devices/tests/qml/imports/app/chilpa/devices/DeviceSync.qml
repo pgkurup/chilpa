@@ -10,6 +10,8 @@ QtObject {
     property var music: ({})
     property string conversionFormat: "original"
     property bool absolutePlaylistPaths: false
+    property bool flatMusic: false
+    property bool splitPlaylists: false
     property string browser: JSON.stringify(music)
     readonly property bool busy: status.busy
     property int page: 0
@@ -39,6 +41,8 @@ QtObject {
     function removals(enabled) { lastAction = ["removals",enabled] }
     function selectConversionFormat(format) { conversionFormat = format; lastAction = ["conversion",format] }
     function selectAbsolutePlaylistPaths(enabled) { absolutePlaylistPaths = enabled; lastAction = ["absolutePlaylistPaths",enabled] }
+    function selectFlatMusic(enabled) { flatMusic = enabled; lastAction = ["flatMusic",enabled] }
+    function selectSplitPlaylists(enabled) { splitPlaylists = enabled; lastAction = ["splitPlaylists",enabled] }
     function preview(recover) { lastAction = ["preview",recover] }
     function apply(token,removals,verifyCopies) { lastAction = ["apply",token,removals,verifyCopies] }
     function cancel() { lastAction = ["cancel"] }

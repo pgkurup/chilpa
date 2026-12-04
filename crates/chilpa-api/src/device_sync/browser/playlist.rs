@@ -35,9 +35,9 @@ impl Browser {
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.starts_with('#'))
         {
-            let path = line
-                .strip_prefix("../")
-                .and_then(|s| RelativePath::new(s.to_owned()).ok());
+            let path = line.strip_prefix("../").map(str::to_owned)
+                .or_else(|| line.strip_prefix(r"D:\Chilpa\").map(|s| s.replace('\\', "/")))
+                .and_then(|s| RelativePath::new(s).ok());
             let member = path.as_ref().and_then(|p| known.get(p.as_str())).copied().ok_or_else(|| failure(
                 chilpa_i18n::mark("This playlist references music outside the recorded selection. Sync it again to refresh its contents."), ""))?;
             if members.len() >= chilpa_sync::MAX_ASSETS {

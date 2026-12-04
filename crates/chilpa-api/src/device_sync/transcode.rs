@@ -128,23 +128,43 @@ fn convert_one(
         )
     })?;
     let mut command = Command::new("ffmpeg");
+    let aac = format == Conversion::Aac;
+    if aac {
+        command.arg("-hide_banner");
+    }
     command
         .args(["-nostdin", "-v", "error", "-y", "-i"])
         .arg(&input.source)
-        .args(["-map", "0:a:0", "-map_metadata", "0", "-vn", "-c:a"])
-        .arg(format.encoder())
-        .args(["-b:a", "256k", "-metadata"])
+        .args(["-map", "0:a:0", "-map_metadata", if aac { "-1" } else { "0" }, "-vn", "-c:a"])
+        .arg(format.encoder());
+    if aac {
+        command.args(["-profile:a", "aac_low", "-ar", "44100"]);
+    }
+    command.args(["-b:a", "256k"]);
+    if aac {
+        command.args(["-movflags", "+faststart"]);
+    }
+    command
+        .arg("-metadata")
         .arg(format!("title={}", input.title))
         .arg("-metadata")
         .arg(format!("artist={}", input.artist))
         .arg("-metadata")
-        .arg(format!("album={}", input.album))
-        .arg("-metadata")
-        .arg("creation_time=1970-01-01T00:00:00Z");
+        .arg(format!("album={}", input.album));
+    if !aac {
+        command.args(["-metadata", "creation_time=1970-01-01T00:00:00Z"]);
+    }
     if input.track_number > 0 {
         command
             .arg("-metadata")
             .arg(format!("track={}", input.track_number));
+    }
+    if aac {
+        for (key, value) in [("date", &input.date), ("genre", &input.genre)] {
+            if let Some(value) = value.as_deref().filter(|value| !value.trim().is_empty()) {
+                command.arg("-metadata").arg(format!("{key}={value}"));
+            }
+        }
     }
     let mut child = command
         .arg(output)
@@ -306,6 +326,8 @@ mod tests {
                 album: "Test album".into(),
                 title: "Test track".into(),
                 track_number: 1,
+                date: None,
+                genre: None,
                 force_hash: false,
             }];
             let staged = convert(

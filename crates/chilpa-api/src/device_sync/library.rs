@@ -71,7 +71,8 @@ pub(super) fn tracks(
             cancel.check().map_err(UiError::from)?;
             let rows = library.export_tracks(chunk).map_err(|e| failure(chilpa_i18n::mark("Some selected Library tracks are missing. I kept the device unchanged."), e))?;
             for track in rows {
-                bytes = bytes.saturating_add(track.key.len() + track.path.as_ref().map_or(0, String::len) + track.title.len() + track.artist.len() + track.album.len());
+                bytes = bytes.saturating_add(track.key.len() + track.path.as_ref().map_or(0, String::len) + track.title.len() + track.artist.len() + track.album.len()
+                    + track.date.as_ref().map_or(0, String::len) + track.genre.as_ref().map_or(0, String::len));
                 if bytes > chilpa_sync::MAX_METADATA_BYTES { return Err(failure(chilpa_i18n::mark("This music view exceeds 50,000 files or 16 MiB of metadata."), "")); }
                 tracks.push(track);
             }

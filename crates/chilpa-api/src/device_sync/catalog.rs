@@ -62,6 +62,10 @@ pub struct Profile {
     pub conversion: super::Conversion,
     #[serde(default)]
     pub absolute_playlist_paths: bool,
+    #[serde(default)]
+    pub flat_music: bool,
+    #[serde(default)]
+    pub split_playlists: bool,
     pub revision: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,5 +352,7 @@ mod tests {
             super::super::Conversion::Original
         );
         assert!(!catalog.profiles[0].absolute_playlist_paths);
+        assert!(!catalog.profiles[0].flat_music);
+        assert!(!catalog.profiles[0].split_playlists);
     }
 }

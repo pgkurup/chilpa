@@ -692,8 +692,8 @@ fn device_preview_preserves_occurrences_and_confirms_only_managed_removals() {
             let text = std::fs::read_to_string(&playlist).unwrap();
             let occurrences: Vec<_> = text.lines().filter(|line| !line.starts_with('#')).collect();
             assert_eq!(occurrences.len(), 3);
-            assert_eq!(occurrences[0], occurrences[2]);
-            assert_ne!(occurrences[0], occurrences[1]);
+            assert_eq!(occurrences[0], occurrences[1]);
+            assert_ne!(occurrences[0], occurrences[2]);
             assert!(occurrences
                 .iter()
                 .all(|path| playlist.parent().unwrap().join(path).is_file()));
@@ -789,6 +789,82 @@ fn absolute_playlist_paths_are_applied_and_persisted_per_profile() {
         drop(service);
         let reopened = fixture.service();
         assert!(reopened.absolute_playlist_paths());
+    });
+}
+
+#[test]
+fn flat_music_and_split_playlists_use_ordered_parts_and_clean_up_obsolete_files() {
+    isolated("flat_music_and_split_playlists_use_ordered_parts_and_clean_up_obsolete_files", || {
+        let fixture = Fixture::new();
+        fixture.library.connection().execute("UPDATE tracks SET title='Shared Title'", []).unwrap();
+        let members: Vec<_> = (0..1300).map(|i| if i % 3 == 0 { 2 } else { 1 }).collect();
+        fixture.members(&members);
+        let mut service = fixture.paired();
+        let original_review = preview(&mut service);
+        let original = service.change_page(0, 200).iter().find(|row| row.playlist).unwrap().path.clone();
+        assert_eq!(service.change_count(), 2, "nested layout preserves its existing collision behavior");
+        service.set_flat_music(true).unwrap();
+        assert!(service.apply(&original_review, false).is_err());
+        service.set_split_playlists(true).unwrap();
+        let token = preview(&mut service);
+        assert_eq!(service.change_count(), 4);
+        apply(&mut service, &token, false);
+
+        let music = fixture.card.join("Music");
+        let track = music.join("Shared Title.flac");
+        assert_eq!(find_files(&music, "flac"), [track.clone()]);
+        assert_eq!(std::fs::read(&track).unwrap(), std::fs::read(&fixture.second).unwrap());
+        let base = original.strip_suffix(".m3u8").unwrap();
+        let parts = [original.clone(), format!("{base}_2.m3u8"), format!("{base}_3.m3u8")];
+        for (path, count) in parts.iter().zip([500, 500, 300]) {
+            let path = fixture.card.join(path);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut lines = text.lines();
+            assert_eq!(lines.next(), Some("#EXTM3U"));
+            let entries: Vec<_> = lines.collect();
+            assert_eq!(entries, vec!["../Music/Shared Title.flac"; count]);
+        }
+        drop(service);
+        let mut service = fixture.service();
+        assert!(service.flat_music() && service.split_playlists());
+        preview(&mut service);
+        assert_eq!(service.change_count(), 0);
+
+        fixture.members(&members[..500]);
+        service.set_absolute_playlist_paths(true).unwrap();
+        let token = preview(&mut service);
+        assert_eq!(service.status().removals, 2);
+        assert!(service.apply(&token, false).is_err());
+        apply(&mut service, &token, true);
+        assert_eq!(find_files(&fixture.card.join("Playlists"), "m3u8"), [fixture.card.join(&original)]);
+        let text = std::fs::read_to_string(fixture.card.join(&original)).unwrap();
+        assert_eq!(text.lines().skip(1).count(), 500);
+        assert!(text.lines().skip(1).all(|entry| entry.strip_prefix(r"D:\Chilpa\Music\")
+            .is_some_and(|filename| music.join(filename).is_file())));
+        service.browse("recorded").unwrap();
+        wait(&mut service);
+        service.browser_view("playlists").unwrap();
+        let lists: serde_json::Value = serde_json::from_str(&service.browser_json()).unwrap();
+        service.open_browser_album(lists["rows"][0]["id"].as_str().unwrap()).unwrap();
+        wait(&mut service);
+        let contents: serde_json::Value = serde_json::from_str(&service.browser_json()).unwrap();
+        assert_eq!(contents["total"], 500);
+
+        fixture.members(&members);
+        service.set_split_playlists(false).unwrap();
+        let token = preview(&mut service);
+        apply(&mut service, &token, false);
+        assert_eq!(find_files(&fixture.card.join("Playlists"), "m3u8"), [fixture.card.join(&original)]);
+        assert_eq!(std::fs::read_to_string(fixture.card.join(&original)).unwrap().lines().skip(1).count(), 1300);
+
+        service.set_flat_music(false).unwrap();
+        service.set_removals(true).unwrap();
+        let token = preview(&mut service);
+        assert_eq!(service.status().removals, 1);
+        apply(&mut service, &token, true);
+        assert!(music.join("Artist/Unknown/Shared Title.flac").is_file());
+        assert_eq!(find_files(&music, "flac").len(), 1);
+        assert!(fixture.card.join("unmanaged.flac").is_file());
     });
 }
 
@@ -1170,7 +1246,7 @@ fn album_batches_retire_a_legacy_synthetic_playlist_without_recopying_music() {
         let keys: Vec<_> = tracks.iter().map(|t|t.key.clone()).collect();
         let inputs: Vec<_> = tracks.into_iter().map(|t|chilpa_sync::Input {
             id:t.key, source:PathBuf::from(t.path.unwrap()), artist:t.artist, album:t.album,
-            title:t.title, track_number:t.number, force_hash:false,
+            title:t.title, track_number:t.number, date:t.date, genre:t.genre, force_hash:false,
         }).collect();
         {
             let mut state = chilpa_sync::State::open(&store.state_path(&profile.id).unwrap()).unwrap();
@@ -1236,8 +1312,8 @@ fn recorded_categories_and_playlist_members_preserve_navigation_and_occurrences(
         service.open_browser_album(list).unwrap(); wait(&mut service);
         let members:serde_json::Value=serde_json::from_str(&service.browser_json()).unwrap();
         assert_eq!(members["total"],3);
-        assert_eq!(members["rows"][0]["title"],members["rows"][2]["title"]);
-        assert_ne!(members["rows"][0]["id"],members["rows"][2]["id"]);
+        assert_eq!(members["rows"][0]["title"],members["rows"][1]["title"]);
+        assert_ne!(members["rows"][0]["id"],members["rows"][1]["id"]);
         assert_eq!(members["rows"][2]["number"],3);
         let playlist=find_files(&fixture.card.join("Playlists"),"m3u8").pop().unwrap();
         let first=members["rows"][0]["path"].as_str().unwrap();

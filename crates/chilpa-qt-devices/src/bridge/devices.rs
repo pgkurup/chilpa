@@ -16,6 +16,8 @@ pub mod qobject {
         #[qproperty(QString, browser)]
         #[qproperty(QString, conversion_format)]
         #[qproperty(bool, absolute_playlist_paths)]
+        #[qproperty(bool, flat_music)]
+        #[qproperty(bool, split_playlists)]
         #[qproperty(bool, busy)]
         #[qproperty(bool, has_connected)]
         #[qproperty(i32, page)]
@@ -59,6 +61,10 @@ pub mod qobject {
         #[qinvokable]
         fn select_absolute_playlist_paths(self: Pin<&mut DeviceSync>, enabled: bool);
         #[qinvokable]
+        fn select_flat_music(self: Pin<&mut DeviceSync>, enabled: bool);
+        #[qinvokable]
+        fn select_split_playlists(self: Pin<&mut DeviceSync>, enabled: bool);
+        #[qinvokable]
         fn apply(self: Pin<&mut DeviceSync>, token: &QString, approve_removals: bool, verify_copies: bool);
         #[qinvokable]
         fn cancel(self: Pin<&mut DeviceSync>);
@@ -99,6 +105,8 @@ pub struct DeviceSyncRust {
     browser: QString,
     conversion_format: QString,
     absolute_playlist_paths: bool,
+    flat_music: bool,
+    split_playlists: bool,
     busy: bool,
     has_connected: bool,
     page: i32,
@@ -128,6 +136,8 @@ impl qobject::DeviceSync {
             let browser = QString::from(&self.rust().service.browser_json());
             let conversion_format = QString::from(self.rust().service.conversion().key());
             let absolute_playlist_paths = self.rust().service.absolute_playlist_paths();
+            let flat_music = self.rust().service.flat_music();
+            let split_playlists = self.rust().service.split_playlists();
             let connected = self
                 .rust()
                 .service
@@ -149,6 +159,12 @@ impl qobject::DeviceSync {
             }
             if *self.absolute_playlist_paths() != absolute_playlist_paths {
                 self.as_mut().set_absolute_playlist_paths(absolute_playlist_paths);
+            }
+            if *self.flat_music() != flat_music {
+                self.as_mut().set_flat_music(flat_music);
+            }
+            if *self.split_playlists() != split_playlists {
+                self.as_mut().set_split_playlists(split_playlists);
             }
             if *self.has_connected() != connected {
                 self.as_mut().set_has_connected(connected);
@@ -295,6 +311,12 @@ impl qobject::DeviceSync {
     }
     pub fn select_absolute_playlist_paths(self: Pin<&mut Self>, enabled: bool) {
         self.run(|s| s.set_absolute_playlist_paths(enabled));
+    }
+    pub fn select_flat_music(self: Pin<&mut Self>, enabled: bool) {
+        self.run(|s| s.set_flat_music(enabled));
+    }
+    pub fn select_split_playlists(self: Pin<&mut Self>, enabled: bool) {
+        self.run(|s| s.set_split_playlists(enabled));
     }
     pub fn apply(self: Pin<&mut Self>, token: &QString, approve_removals: bool, verify_copies: bool) {
         self.run(|s| s.apply_with_verification(&token.to_string(), approve_removals, verify_copies));

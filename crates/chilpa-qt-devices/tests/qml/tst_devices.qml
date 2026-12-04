@@ -21,6 +21,8 @@ TestCase {
         DeviceSync.lastAction = []
         DeviceSync.conversionFormat = "original"
         DeviceSync.absolutePlaylistPaths = false
+        DeviceSync.flatMusic = false
+        DeviceSync.splitPlaylists = false
         DeviceSync.music = ({})
         ThemeModel.palette = {"surface.window":"#1b1e20","surface.pane":"#1b1e20","surface.panel":"#232629","surface.raised":"#31363b","text.primary":"#fcfcfc","text.secondary":"#a1a9b1","text.tertiary":"#6e767e","stroke.hairline":"#34373a","fill.field":"#2b2e30","state.selected":"#34373a","state.stripe":"#212426","row.selected":"#3d2225","accent":"#d8323a","text.onAccent":"#ffffff","status.negative":"#e5606d"}
         ThemeModel.rev++
@@ -184,6 +186,25 @@ TestCase {
         click("deviceAbsolutePlaylistPaths")
         compare(DeviceSync.lastAction,["absolutePlaylistPaths",false])
         compare(option.checked,false)
+    }
+    function test_music_layout_and_playlist_split_options_are_independent() {
+        const flat = child("deviceFlatMusic"), split = child("deviceSplitPlaylists")
+        verify(flat.visible && split.visible)
+        verify(!flat.checked && !split.checked)
+        click("deviceFlatMusic")
+        compare(DeviceSync.lastAction,["flatMusic",true])
+        verify(flat.checked && !split.checked)
+        click("deviceSplitPlaylists")
+        compare(DeviceSync.lastAction,["splitPlaylists",true])
+        verify(flat.checked && split.checked)
+        click("deviceFlatMusic")
+        compare(DeviceSync.lastAction,["flatMusic",false])
+        verify(!flat.checked && split.checked)
+        click("deviceSplitPlaylists")
+        compare(DeviceSync.lastAction,["splitPlaylists",false])
+        verify(!flat.checked && !split.checked)
+        DeviceSync.setStatus({busy:true,phase:"preparing"})
+        verify(!flat.enabled && !split.enabled)
     }
     function test_copy_verification_defaults_off_and_resets_for_a_new_review() {
         DeviceSync.setStatus({phase:"review",plan:"first",copies:2,updates:0,removals:0})

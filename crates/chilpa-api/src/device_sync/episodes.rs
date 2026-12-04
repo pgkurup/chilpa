@@ -60,6 +60,8 @@ impl Episode {
             number: 0,
             disc: 1,
             available: true,
+            date: None,
+            genre: None,
         }
     }
 }
@@ -127,6 +129,8 @@ pub(super) fn resolve(
             album: episode.show.clone(),
             title: episode.title.clone(),
             track_number: 0,
+            date: None,
+            genre: None,
             force_hash: false,
         });
         if inputs.len() > chilpa_sync::MAX_ASSETS {

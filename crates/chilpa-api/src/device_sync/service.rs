@@ -162,6 +162,12 @@ impl Service {
     pub fn absolute_playlist_paths(&self) -> bool {
         self.profile().is_some_and(|profile| profile.absolute_playlist_paths)
     }
+    pub fn flat_music(&self) -> bool {
+        self.profile().is_some_and(|profile| profile.flat_music)
+    }
+    pub fn split_playlists(&self) -> bool {
+        self.profile().is_some_and(|profile| profile.split_playlists)
+    }
     pub fn profiles(&self) -> &[Profile] {
         &self.catalog.profiles
     }
@@ -582,18 +588,29 @@ impl Service {
         Ok(())
     }
     pub fn set_absolute_playlist_paths(&mut self, enabled: bool) -> Result<(), UiError> {
+        self.set_profile_option(enabled, |profile| &mut profile.absolute_playlist_paths)
+    }
+    pub fn set_flat_music(&mut self, enabled: bool) -> Result<(), UiError> {
+        self.set_profile_option(enabled, |profile| &mut profile.flat_music)
+    }
+    pub fn set_split_playlists(&mut self, enabled: bool) -> Result<(), UiError> {
+        self.set_profile_option(enabled, |profile| &mut profile.split_playlists)
+    }
+    fn set_profile_option(&mut self, enabled: bool, option: impl Fn(&mut Profile) -> &mut bool) -> Result<(), UiError> {
         self.idle()?;
         let id = self.status.profile.clone();
+        let previous_revision = self.profile().map(|profile| profile.revision);
         let (profile, persisted_change) = self.store.update(|catalog| {
             let profile = catalog
                 .profiles
                 .iter_mut()
                 .find(|profile| profile.id == id)
                 .ok_or_else(|| failure(chilpa_i18n::mark("Choose a saved device profile."), ""))?;
-            if profile.absolute_playlist_paths == enabled {
+            let setting = option(profile);
+            if *setting == enabled {
                 return Ok((profile.clone(), false));
             }
-            profile.absolute_playlist_paths = enabled;
+            *setting = enabled;
             profile.revision = profile.revision.checked_add(1).ok_or_else(|| {
                 failure(
                     chilpa_i18n::mark("The device profile revision is invalid."),
@@ -602,8 +619,9 @@ impl Service {
             })?;
             Ok((profile.clone(), true))
         })?;
+        let changed = persisted_change || previous_revision != Some(profile.revision);
         self.replace_profile(profile);
-        if persisted_change {
+        if changed {
             self.invalidate();
             self.revision += 1;
         }
@@ -1074,6 +1092,8 @@ mod tests {
                 remove_unselected: false,
                 conversion: Conversion::Original,
                 absolute_playlist_paths: false,
+                flat_music: false,
+                split_playlists: false,
                 revision: 0,
             },
             Profile {
@@ -1087,6 +1107,8 @@ mod tests {
                 remove_unselected: false,
                 conversion: Conversion::Mp3,
                 absolute_playlist_paths: false,
+                flat_music: false,
+                split_playlists: false,
                 revision: 0,
             },
         ];

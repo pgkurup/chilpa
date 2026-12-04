@@ -85,6 +85,28 @@ Item {
                 }
                 Text { height: Metrics.button28; verticalAlignment: Text.AlignVCenter; text: screen.document.selected || ""; color: Theme.color.textSecondary; font.pointSize: Type.small }
             }
+            Flow {
+                visible: !screen.setup && !screen.recorded && screen.document.has_profiles === true
+                width: parent.width
+                spacing: Metrics.gap8
+                CircleCheck {
+                    objectName: "deviceFlatMusic"
+                    width: Math.min(implicitWidth, parent.width)
+                    text: I18n.tr("Store files directly in Music", I18n.rev)
+                    Accessible.description: I18n.tr("Do not create artist or album folders on the device.", I18n.rev)
+                    checked: screen.backend.flatMusic === true
+                    enabled: !screen.backend.busy && screen.status.error?.recovery !== true
+                    onClicked: screen.backend.selectFlatMusic(!screen.backend.flatMusic)
+                }
+                CircleCheck {
+                    objectName: "deviceSplitPlaylists"
+                    width: Math.min(implicitWidth, parent.width)
+                    text: I18n.tr("Split playlists after 500 songs", I18n.rev)
+                    checked: screen.backend.splitPlaylists === true
+                    enabled: !screen.backend.busy && screen.status.error?.recovery !== true
+                    onClicked: screen.backend.selectSplitPlaylists(!screen.backend.splitPlaylists)
+                }
+            }
         }
     }
     Loader {

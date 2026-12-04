@@ -152,6 +152,8 @@ pub(crate) fn add(
         remove_unselected: false,
         conversion: Conversion::Original,
         absolute_playlist_paths: false,
+        flat_music: false,
+        split_playlists: false,
         revision: 0,
     };
     store.update(|catalog| {
@@ -254,13 +256,15 @@ pub(crate) fn prepare(
     if recover {
         episode_files = super::episodes::resolve(&profile.picks, &mut inputs, cancel)?;
     }
-    let plan = if conversion == Conversion::Original {
-        chilpa_sync::prepare_review_with_progress_and_absolute_paths(&state, device.as_mut(), &inputs,
-            &playlists, profile.remove_unselected, profile.absolute_playlist_paths, cancel, &mut report)
-    } else {
-        chilpa_sync::prepare_conversion_review(&state, device.as_mut(), &inputs, &playlists,
-            profile.remove_unselected, profile.absolute_playlist_paths, conversion.extension(), cancel, &mut report)
-    }.map_err(UiError::from)?;
+    let options = chilpa_sync::ReviewOptions {
+        remove_unselected: profile.remove_unselected,
+        absolute_playlist_paths: profile.absolute_playlist_paths,
+        flat_music: profile.flat_music,
+        split_playlists: profile.split_playlists,
+        conversion: (conversion != Conversion::Original).then(|| conversion.extension()),
+    };
+    let plan = chilpa_sync::prepare_review_with_options(&state, device.as_mut(), &inputs, &playlists,
+        options, cancel, &mut report).map_err(UiError::from)?;
     let tracks = inputs.len();
     let sources: std::collections::BTreeMap<_, _> = plan.conversion_sources().collect();
     let conversion_inputs = inputs.into_iter().filter_map(|mut input| {

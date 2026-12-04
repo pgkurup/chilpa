@@ -49,6 +49,10 @@ pub struct Input {
     pub album: String,
     pub title: String,
     pub track_number: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
     /// I request a fresh source digest during metadata-only reviews.
     #[serde(default)]
     pub force_hash: bool,
